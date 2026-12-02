@@ -14,7 +14,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700;800&family=Unbounded:wght@500;600;700&display=swap" rel="stylesheet">
 <style>
   /* ============================================================
-     ШТУРВАЛ v6.1.1 — оформление
+     ШТУРВАЛ v6.1.2 — оформление
      Плавающий док слева, вкладки-таблетки, главный экран-мозаика, цвет раздела.
      ============================================================ */
   :root{
@@ -593,7 +593,7 @@
     <div class="side-cap" id="side-cap"></div>
     <nav class="nav" id="submenu"></nav>
     <div class="side-foot">
-      <span class="ver">Штурвал v6.1.1</span><br>Сервер переехал на постоянный адрес shturval.retailos.kg.<br><br>Широкий монитор: кнопка «Изменить разрешение» в шапке (видна на экранах от 1920 точек) разворачивает кабинет на весь экран — панели рядом, больше карточек в ряд. Выбор запоминается на этом компьютере, на остальных вид прежний.<br><br>Поставщики: видна вся история операций, даты в виде день.месяц.год. Финансы: вернулись расходы за июнь–июль 2026 (раньше сервер брал только 1000 последних расходов).<br><br>Исправлен «Отчёт по продажам»: возвраты больше не прибавляются к прибыли и к «продано»; при неполных данных 1С отчёт предупреждает.<br><br>Новый интерфейс: «Главная» со всеми делами на одном экране, разделы в панели слева (на телефоне — внизу), у каждого раздела свой цвет, поиск и команды по ⌘K.<br><br><span onclick="hardReload()" style="cursor:pointer;color:var(--accent);font-weight:700">🔄 Обновить приложение</span>
+      <span class="ver">Штурвал v6.1.2</span><br>Кабинет открывается и работает быстрее: страница приходит сжатой и при повторном открытии не скачивается заново, «Главная», дашборд, расходы, поставщики и реклама грузятся в 2–3 раза быстрее, в свёрнутой вкладке автообновления не работают зря.<br><br>Сервер переехал на постоянный адрес shturval.retailos.kg.<br><br>Широкий монитор: кнопка «Изменить разрешение» в шапке (видна на экранах от 1920 точек) разворачивает кабинет на весь экран — панели рядом, больше карточек в ряд. Выбор запоминается на этом компьютере, на остальных вид прежний.<br><br>Поставщики: видна вся история операций, даты в виде день.месяц.год. Финансы: вернулись расходы за июнь–июль 2026 (раньше сервер брал только 1000 последних расходов).<br><br>Исправлен «Отчёт по продажам»: возвраты больше не прибавляются к прибыли и к «продано»; при неполных данных 1С отчёт предупреждает.<br><br>Новый интерфейс: «Главная» со всеми делами на одном экране, разделы в панели слева (на телефоне — внизу), у каждого раздела свой цвет, поиск и команды по ⌘K.<br><br><span onclick="hardReload()" style="cursor:pointer;color:var(--accent);font-weight:700">🔄 Обновить приложение</span>
       <span> — если новое не появилось</span>
     </div>
   </aside>
@@ -1709,6 +1709,7 @@
     }catch(e){}
   }
   // обёртка над fetch: подставляет логин+пароль в заголовки, ловит 401 → показывает вход
+  const _apiInflight={};
   async function apiFetch(path,opts,base){
     opts=opts||{}; const h=Object.assign({},opts.headers||{}); const p=getPw(); const lg=getLg();
     if(p) h['X-Auth']=p; if(lg) h['X-Login']=lg; opts.headers=h;
@@ -1718,7 +1719,19 @@
       if(opts.body){ try{ const _b=JSON.parse(opts.body); _b.br=RENT_BR; opts.body=JSON.stringify(_b); }catch(e){} }
     }
     if(base===undefined) base=API_BASE;
-    const r=await fetch(base+path,opts);
+    let r;
+    if(!opts.method && !opts.body && !opts.signal){
+      // Одинаковые GET, ушедшие одновременно (прогноз с «Главной» и с дашборда при входе, двойной
+      // клик по разделу), идут к серверу одним запросом; каждый получает свою копию ответа.
+      const key=base+path+'|'+(lg||'');
+      let pr=_apiInflight[key];
+      if(!pr){
+        pr=_apiInflight[key]=fetch(base+path,opts);
+        const done=function(){ if(_apiInflight[key]===pr) delete _apiInflight[key]; };
+        pr.then(done,done);
+      }
+      r=(await pr).clone();
+    } else r=await fetch(base+path,opts);
     if(r.status===401){
       // НЕ выкидываем автоматически (сервер мог моргнуть/проснуться). Просто сообщаем вызвавшему.
       // Из входа выходим только вручную кнопкой «Выход» — чтобы не нервировать повторными логинами.
@@ -1973,7 +1986,7 @@
     try{
       const h={'X-Auth':val}; if(lg) h['X-Login']=lg;
       const r=await fetch(ONEC_BASE+'/api/auth',{headers:h});
-      if(r.ok){ const d=await r.json(); try{ localStorage.removeItem('shturval_demo'); }catch(e){} setPw(val); setLg(lg); applyUser(d); showLogin(false); _syncUrlKey(); if(canSee('dash')) loadDashSales(); }
+      if(r.ok){ const d=await r.json(); try{ localStorage.removeItem('shturval_demo'); }catch(e){} setPw(val); setLg(lg); applyUser(d); showLogin(false); _syncUrlKey(); if(canSee('dash')) loadDashSales(true); }
       else { err.textContent='Неверный логин или пароль. Попробуй ещё раз.'; }
     }catch(e){ err.textContent='Нет связи с сервером. Обнови страницу.'; }
     btn.disabled=false; btn.textContent='Войти';
@@ -2003,7 +2016,7 @@
     // Сами НИКОГДА не выкидываем (даже если сервер моргнул/спит) — выход только кнопкой «Выход».
     if(hasCreds){
       if(cached) applyUser(cached); showLogin(false);
-      if(canSee('dash')) loadDashSales();
+      if(canSee('dash')) loadDashSales(true);
       const res=await checkAuth();
       if(res&&res.ok){ applyUser(res); applyAccess(); }   // тихо освежили имя/права, профиль запомнили
       else if(!cached){ /* профиля ещё нет, но сервер не ответил — покажем хотя бы Настройки */ applyUser({name:'',sections:['all']}); applyAccess(); }
@@ -2012,7 +2025,7 @@
     }
     // Сохранённого входа нет — обычная проверка
     const res=await checkAuth();
-    if(res&&res.ok){ applyUser(res); showLogin(false); if(canSee('dash')) loadDashSales(); }
+    if(res&&res.ok){ applyUser(res); showLogin(false); if(canSee('dash')) loadDashSales(true); }
     else showLogin(true);
   }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',function(){ bootAuth(); }); else setTimeout(bootAuth,0);
@@ -3421,7 +3434,9 @@
     try{
       let d=null;
       for(let i=0;i<12;i++){                       // отчёт считается фоном — ждём готовности
-        const r=await apiFetch('/api/assortment?'+q,{},ONEC_BASE); d=await r.json();
+        // part=dept — сервер отдаёт только отделы (~1 КБ вместо всего отчёта 0,7–1,2 МБ);
+        // старый сервер параметр не знает и отдаст отчёт целиком — карточка работает и так
+        const r=await apiFetch('/api/assortment?'+q+'&part=dept',{},ONEC_BASE); d=await r.json();
         if(!d||!d.computing) break;
         if(i===0&&rows) rows.innerHTML='<span style="color:var(--muted);font-size:13px">Считаю по чекам…</span>';
         box.style.display='';
@@ -3490,10 +3505,12 @@
     dashSalesRender(); loadDashDeptCheck();
   }
   // дашборд: блок «Продажи сегодня» (1С) + карточка «Продажи по дням» (живые данные)
-  async function loadDashSales(){
+  // noDept=true — зовут не с открытого дашборда (вход, «Главная»): карточка «Средний чек по
+  // отделам» есть только на дашборде, её данные догрузятся, когда его откроют.
+  async function loadDashSales(noDept){
     if(!ONEC_BASE) return;
     loadSalesHistory();
-    loadDashDeptCheck();          // средний чек по отделам (свой запрос, не блокирует KPI)
+    if(!noDept) loadDashDeptCheck();   // средний чек по отделам (свой запрос, не блокирует KPI)
     loadDashForecast();           // прогноз выручки на сегодня и на месяц
     loadAttention();              // «Требует внимания»: остатки и сдачи авто
     try{
@@ -4568,6 +4585,11 @@
     if(document.hidden){
       [prodAutoTimer,salesAutoTimer].forEach(t=>{ if(t) clearInterval(t); });
       prodAutoTimer=salesAutoTimer=null;
+      // «Отчёты» раз в минуту пересчитывают кассы и сохраняют отчёт, GPS-пробег опрашивается
+      // каждые 4 с, пока считается — в свёрнутой вкладке это зря; при возврате вкладка
+      // перезагрузит свои данные сама (ниже) и запустит опрос снова
+      try{ if(typeof rptAutoTimer!=='undefined' && rptAutoTimer){ clearInterval(rptAutoTimer); rptAutoTimer=null; } }catch(e){}
+      try{ if(typeof _trackTimer!=='undefined' && _trackTimer){ clearTimeout(_trackTimer); _trackTimer=null; } }catch(e){}
     } else {
       if(typeof curTab!=='undefined' && curTab && typeof dispatchTab==='function') dispatchTab(curTab); // вернулись — обновить
     }
@@ -6136,7 +6158,7 @@ function rptFondVal(id,v){var r=(_rptData.fond_rows||[]).find(function(x){return
     }
     function homeLoad(){
       if(Date.now()-H.asked<60000) return; H.asked=Date.now();
-      try{ if(canSee('dash')&&H.booted) loadDashSales(); }catch(e){}   // при первом открытии данные уже грузит вход
+      try{ if(canSee('dash')&&H.booted) loadDashSales(true); }catch(e){}   // при первом открытии данные уже грузит вход
       H.booted=true;
       try{ if(typeof loadAttention==='function') loadAttention(); }catch(e){}
       var j=function(p){ return apiFetch(p,{},ONEC_BASE).then(function(r){ return r.json(); }); };

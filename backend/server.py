@@ -151,6 +151,54 @@ def _index_html():
         _INDEX_HTML_CACHE = html.encode("utf-8")
     return _INDEX_HTML_CACHE
 
+# Сжатая копия и «отпечаток» (ETag) страницы кабинета — считаются один раз на процесс, как и
+# сама страница. gzip: ~545 КБ → ~140 КБ по каналу; ETag: повторное открытие получает
+# ответ 304 «не изменилось» без тела (браузер берёт страницу из своего кэша).
+_INDEX_HTML_GZ = None
+_INDEX_HTML_ETAG = ""
+def _index_html_variants():
+    global _INDEX_HTML_GZ, _INDEX_HTML_ETAG
+    raw = _index_html()
+    if _INDEX_HTML_GZ is None:
+        _INDEX_HTML_ETAG = _etag_of(raw)
+        _INDEX_HTML_GZ = gzip.compress(raw, 6)
+    return raw, _INDEX_HTML_GZ, _INDEX_HTML_ETAG
+
+def _etag_of(data):
+    # слабый ETag: сжатая и несжатая версии — одна и та же страница; Cloudflare слабые не меняет
+    return 'W/"%s"' % hashlib.sha1(data).hexdigest()[:20]
+
+def _etag_match(header, etag):
+    """Совпадает ли If-None-Match браузера с нашим ETag (сравнение без учёта W/, как велит HTTP)."""
+    if not header or not etag:
+        return False
+    want = etag[2:] if etag.startswith("W/") else etag
+    for t in header.split(","):
+        t = t.strip()
+        if t == "*":
+            return True
+        if t.startswith("W/"):
+            t = t[2:]
+        if t == want:
+            return True
+    return False
+
+def _accepts_gzip(headers):
+    """Умеет ли клиент gzip (Accept-Encoding: gzip, без q=0)."""
+    try:
+        ae = headers.get("Accept-Encoding") or ""
+    except Exception:
+        return False
+    for part in ae.split(","):
+        bits = [b.strip() for b in part.split(";")]
+        if bits[0].lower() not in ("gzip", "x-gzip"):
+            continue
+        for b in bits[1:]:
+            if b.replace(" ", "").lower() in ("q=0", "q=0.0", "q=0.00", "q=0.000"):
+                return False
+        return True
+    return False
+
 # --- пользователи и роли ---
 # каждый пользователь: пароль -> {name, sections}. sections=["all"] = видит всё.
 # разделы: dash, crm, chats, prod, sales, clients, market, analytics, fin, ai, set
@@ -508,17 +556,55 @@ def _mem_rss_mb():
         with open("/proc/self/statm") as f:
             return round(int(f.read().split()[1]) * (os.sysconf("SC_PAGE_SIZE") / 1048576.0), 1)
     except Exception:
+        pass
+    try:   # macOS (сервер временно на Маке): /proc нет — спрашиваем ps, ответ в КБ
+        import subprocess
+        out = subprocess.run(["ps", "-o", "rss=", "-p", str(os.getpid())],
+                             capture_output=True, text=True, timeout=3).stdout
+        return round(int(out.strip()) / 1024.0, 1)
+    except Exception:
         return 0.0
 
 # --- простой кэш на 60 секунд, чтобы не дёргать amoCRM лишний раз ---
 _cache = {}
+_cache_ttl = {}      # ключ -> его срок; нужен, чтобы выметать протухшее (ключи поиска не копились)
 def cached(key, ttl, producer):
     now = time.time()
     if key in _cache and now - _cache[key][0] < ttl:
         return _cache[key][1]
     val = producer()
     _cache[key] = (now, val)
+    _cache_ttl[key] = ttl
+    if len(_cache) > 40:
+        # ключи вида «mkt:<запрос>» иначе копятся до перезапуска: выметаем всё протухшее
+        try:
+            for k, (t, _v) in list(_cache.items()):
+                if now - t > _cache_ttl.get(k, 3600):
+                    _cache.pop(k, None); _cache_ttl.pop(k, None)
+        except Exception:
+            pass
     return val
+
+
+def _par(*fns):
+    """Выполнить независимые чтения одновременно (каждое ждёт сеть, а не процессор) и дождаться
+    всех. Возвращает [(результат, ошибка), ...] в том же порядке. Контекст запроса (_REQ:
+    компания, прокат) передаётся в потоки, как если бы функции вызывались по очереди."""
+    ctx = dict(getattr(_REQ, "__dict__", {}) or {})
+    out = [(None, None)] * len(fns)
+    def run(i, f):
+        try:
+            for k, v in ctx.items():
+                setattr(_REQ, k, v)
+            out[i] = (f(), None)
+        except Exception as e:
+            out[i] = (None, e)
+    ths = [threading.Thread(target=run, args=(i, f), daemon=True) for i, f in enumerate(fns)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join()
+    return out
 
 # --- АВТО РЕНТ: приватное чтение таблицы аренды авто через сервисный аккаунт ---
 def _rent_clean(s):
@@ -1036,7 +1122,24 @@ def rent_build(period=None, company=None):
                                for v in company_users(company or COMPANY_ID) if not v.get("owner")]},
             "summary": summary, "periods": periods, "synced": time.strftime("%d.%m.%Y %H:%M")}
     _RENT_BUILD_CACHE[ckey] = (time.time(), result)
+    _rent_build_trim()
     return result
+
+_RENT_BUILD_KEEP = 4   # готовых ответов в памяти не больше N (каждый ~2–3 МБ объектов Python)
+
+def _rent_build_trim():
+    """Раньше ответы за каждый открытый месяц (и обоих прокатов) лежали в памяти до перезапуска:
+    протухший элемент заменялся только при повторном запросе того же месяца. Выметаем протухшее
+    и держим не больше _RENT_BUILD_KEEP самых свежих."""
+    try:
+        now = time.time()
+        for k, (t, _v) in list(_RENT_BUILD_CACHE.items()):
+            if now - t >= _RENT_BUILD_TTL:
+                _RENT_BUILD_CACHE.pop(k, None)
+        while len(_RENT_BUILD_CACHE) > _RENT_BUILD_KEEP:
+            _RENT_BUILD_CACHE.pop(min(_RENT_BUILD_CACHE.items(), key=lambda kv: kv[1][0])[0], None)
+    except Exception:
+        pass
 
 def _rent_diff(before, after, fields):
     """Список изменённых полей [{f, old, new}] между старой и новой записью — для журнала."""
@@ -1847,6 +1950,15 @@ def track_get(company, period, interval_km):
                                                "error": "GPS: %s" % e})
         finally:
             _TRACK_CALC.discard(key)
+            # протухшие расчёты (другие периоды/интервалы) не держим: при запросе их всё равно
+            # пересчитывают заново
+            try:
+                now = time.time()
+                for k, (t, _v) in list(_TRACK_CACHE.items()):
+                    if k != key and now - t >= _TRACK_TTL:
+                        _TRACK_CACHE.pop(k, None)
+            except Exception:
+                pass
 
     if key not in _TRACK_CALC:
         _TRACK_CALC.add(key)
@@ -5388,6 +5500,7 @@ def _save_sales_daily(s):
             _supa("POST", "sales_daily", "?on_conflict=company_id,date", rec)
         except Exception:
             pass
+    _sales_hist_bust()     # история и прогноз читают эту таблицу — пусть увидят свежий день
 
 _sales_last = {"data": None}   # последний удачный снимок продаж за сегодня (на случай сбоя 1С)
 
@@ -5509,20 +5622,47 @@ def rpt_auto_data_for_date(date_ru):
     return {"pay": _rpt_auto_pay(s.get("by_seller_pay", {})),
             "loss_items": s.get("loss_items", [])}
 
+# Короткий кэш истории продаж и прогноза: дашборд и «Главная» спрашивают их при каждом
+# открытии, а таблица sales_daily меняется раз в ~2 минуты (прогрев продаж) — сбрасываем
+# кэш при каждой записи дня (_save_sales_daily), так что свежесть та же.
+_SALES_HIST_CACHE = {}     # days -> (ts, ответ); до 400 строк по 5 чисел — килобайты
+_SALES_HIST_TTL = 60
+_FORECAST_CACHE = {"t": 0.0, "data": None}
+_FORECAST_TTL = 60
+
+def _sales_hist_bust():
+    _SALES_HIST_CACHE.clear()
+    _FORECAST_CACHE["data"] = None
+
 def sales_history(days=14):
     """История продаж по дням из Supabase (последние N дней, по возрастанию даты)."""
     if not supa_on():
         return {"days": []}
+    days = int(days)
+    ent = _SALES_HIST_CACHE.get(days)
+    if ent and (time.time() - ent[0]) < _SALES_HIST_TTL:
+        return ent[1]
     try:
+        # только нужные колонки: в строке дня ещё лежит `detail` (все чеки дня, ~20 КБ) —
+        # с select=* 400 дней весили 8,4 МБ и разворачивались в памяти сервера на каждом
+        # открытии дашборда; так — ~33 КБ
         rows = _supa("GET", "sales_daily",
-                     "?company_id=eq.%s&select=*&order=date.desc&limit=%d" % (_q(COMPANY_ID), int(days)))
+                     "?company_id=eq.%s&select=date,sales,profit,receipts,returns_sum"
+                     "&order=date.desc&limit=%d" % (_q(COMPANY_ID), days))
         rows = sorted(rows or [], key=lambda r: r.get("date") or "")
         out = [{"date": r.get("date"), "sales": round(_num(r.get("sales"))),
                 "profit": round(_num(r.get("profit"))), "receipts": int(_num(r.get("receipts"))),
                 "returns_sum": round(_num(r.get("returns_sum")))} for r in rows]
-        return {"days": out}
     except Exception as e:
         return {"days": [], "error": str(e)}
+    res = {"days": out}
+    _SALES_HIST_CACHE[days] = (time.time(), res)
+    try:
+        if len(_SALES_HIST_CACHE) > 6:          # разные «days» — не копим
+            _SALES_HIST_CACHE.pop(min(_SALES_HIST_CACHE.items(), key=lambda kv: kv[1][0])[0], None)
+    except Exception:
+        pass
+    return res
 
 
 # ==================== ПРОГНОЗ ВЫРУЧКИ ====================
@@ -5630,6 +5770,18 @@ def _fc_predict(hist, target_date):
 
 
 def build_forecast():
+    """Прогноз с коротким кэшем: «Главная» и дашборд спрашивают его при каждом открытии,
+    а расчёт — несколько походов в базу (2–3 с). Сбрасывается вместе с историей продаж."""
+    c = _FORECAST_CACHE
+    if c["data"] is not None and (time.time() - c["t"]) < _FORECAST_TTL:
+        return c["data"]
+    res = _build_forecast()
+    if isinstance(res, dict) and not res.get("error"):
+        c["t"], c["data"] = time.time(), res
+    return res
+
+
+def _build_forecast():
     """Прогноз выручки на сегодня и на конец месяца + честная оценка точности.
     Точность считаем бэктестом: прогоняем модель по последним 14 дням, каждый раз
     зная только прошлое, и сравниваем с фактом."""
@@ -6206,6 +6358,10 @@ def _assort_refresh(days=ASSORT_DAYS, force=False):
         st["refreshing"] = False
         _mem_release()                 # расчёт съедает много временных объектов — отдаём память ОС
 
+# Поля отчёта, которые нужны карточке «Средний чек по отделам» на дашборде (/api/assortment?part=dept)
+_ASSORT_DEPT_KEYS = ("by_dept", "from", "to", "period_days", "computing", "error", "stale",
+                     "updated", "generated_ts")
+
 def get_assortment(days=ASSORT_DAYS):
     """Мгновенно отдаёт снимок анализа/отчёта за период `days` из памяти/базы. Если
     устарел — пересчитывает ФОНОМ, не задерживая ответ. Самый первый раз (снимка нигде
@@ -6604,10 +6760,31 @@ def _supa(method, table, params="", body=None):
                "Content-Type": "application/json", "User-Agent": "Shturval/1.0"}
     if method in ("POST", "PATCH", "PUT"):
         headers["Prefer"] = "return=representation,resolution=merge-duplicates"
+    if method == "GET":
+        # чтение просим сжатым: JSON ужимается в 5–10 раз (расходы 230 КБ → 19 КБ), ответ быстрее
+        headers["Accept-Encoding"] = "gzip"
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
-    with urllib.request.urlopen(req, timeout=20) as r:
-        txt = r.read().decode("utf-8")
-        return json.loads(txt) if txt.strip() else []
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            raw = r.read()
+            if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
+                raw = gzip.decompress(raw)
+            txt = raw.decode("utf-8")
+            return json.loads(txt) if txt.strip() else []
+    except urllib.error.HTTPError as e:
+        # тело ошибки тоже могло прийти сжатым — отдаём дальше уже распакованным, как раньше
+        try:
+            enc = (e.headers.get("Content-Encoding") or "").lower() if e.headers is not None else ""
+        except Exception:
+            enc = ""
+        if enc != "gzip":
+            raise
+        try:
+            eb = gzip.decompress(e.read())
+        except Exception:
+            eb = b""
+        import io
+        raise urllib.error.HTTPError(e.url, e.code, e.msg, e.headers, io.BytesIO(eb))
 
 def _supa_all(table, params, page=1000, cap=200000):
     """GET ВСЕХ строк. Supabase (PostgREST) отдаёт за запрос не больше 1000 строк и остальное
@@ -7071,12 +7248,15 @@ def suppliers_list(company=None):
     co = company or COMPANY_ID
     sups, txns = [], []
     if supa_on():
-        try:
-            sups = _supa_all("suppliers", "?company_id=eq.%s&select=*&order=name,id" % _q(co))
-            txns = _supa_all("supplier_txns",
-                             "?company_id=eq.%s&select=*&order=date.desc,id.desc" % _q(co))
-        except Exception:
-            pass
+        # две таблицы читаем одновременно, а не по очереди (каждая — свой поход в базу)
+        (s_rows, s_err), (t_rows, t_err) = _par(
+            lambda: _supa_all("suppliers", "?company_id=eq.%s&select=*&order=name,id" % _q(co)),
+            lambda: _supa_all("supplier_txns",
+                              "?company_id=eq.%s&select=*&order=date.desc,id.desc" % _q(co)))
+        if s_err is None:
+            sups = s_rows or []
+            if t_err is None:
+                txns = t_rows or []
     bs = {}
     for t in txns:
         bs.setdefault(t.get("supplier_id"), []).append(t)
@@ -7090,14 +7270,16 @@ def suppliers_list(company=None):
                     "total_paid": round(paid), "txns": ts})   # вся история (раньше 60 последних)
     return {"suppliers": out, "total_debt": round(sum(s["debt"] for s in out)), "count": len(out)}
 
-def sales_sums():
-    """Выручка и прибыль по периодам (день/неделя/месяц): сохранённые дни + сегодня живьём."""
+def sales_sums(rows=None):
+    """Выручка и прибыль по периодам (день/неделя/месяц): сохранённые дни + сегодня живьём.
+    rows — уже прочитанные строки sales_daily (date, sales, profit), чтобы не читать её дважды."""
     today = _today_str()
     days = {}
     if supa_on():
         try:
-            rows = _supa_all("sales_daily",
-                             "?company_id=eq.%s&select=date,sales,profit&order=date" % _q(COMPANY_ID))
+            if rows is None:
+                rows = _supa_all("sales_daily",
+                                 "?company_id=eq.%s&select=date,sales,profit&order=date" % _q(COMPANY_ID))
             for r in rows:
                 days[r.get("date")] = {"sales": _num(r.get("sales")), "profit": _num(r.get("profit"))}
         except Exception:
@@ -7126,12 +7308,19 @@ def expenses_view(company=None):
     не появятся первые данные о продажах WB)."""
     co = company or COMPANY_ID
     rows = []
+    sd = None      # строки sales_daily (дата, выручка, прибыль) — одно чтение и для сумм, и помесячно
     if supa_on():
-        try:
-            rows = _supa_all("expenses",
-                             "?company_id=eq.%s&select=*&order=date.desc,id.desc" % _q(co))
-        except Exception:
-            rows = []
+        # расходы и дневные продажи читаем одновременно (раньше — три похода в базу подряд,
+        # причём sales_daily дважды одним и тем же запросом)
+        jobs = [lambda: _supa_all("expenses",
+                                  "?company_id=eq.%s&select=*&order=date.desc,id.desc" % _q(co))]
+        if co == BIZMART_ID:
+            jobs.append(lambda: _supa_all("sales_daily",
+                                          "?company_id=eq.%s&select=date,sales,profit&order=date.asc" % _q(co)))
+        got = _par(*jobs)
+        rows = (got[0][0] or []) if got[0][1] is None else []
+        if len(got) > 1 and got[1][1] is None:
+            sd = got[1][0] or []
     today = _today_str(); wk = _days_ago(6); mo = today[:7]
     def esum(pred):
         return round(sum(_num(r.get("amount")) for r in rows if pred(r.get("date", ""))))
@@ -7149,7 +7338,8 @@ def expenses_view(company=None):
             cat[c] = cat.get(c, 0) + _num(r.get("amount"))
     by_cat = [{"category": k, "amount": round(v)} for k, v in sorted(cat.items(), key=lambda i: -i[1])]
     _empty = {p: {"sales": 0, "profit": 0} for p in ("today", "week", "month")}
-    ss = sales_sums() if co == BIZMART_ID else (gg_sales_sums(co) if co in GG_CATALOG_COMPANIES else _empty)
+    ss = (sales_sums(sd if co == COMPANY_ID else None) if co == BIZMART_ID
+          else (gg_sales_sums(co) if co in GG_CATALOG_COMPANIES else _empty))
     periods = {}
     for p in ("today", "week", "month"):
         periods[p] = {"sales": ss[p]["sales"], "profit": ss[p]["profit"],
@@ -7157,10 +7347,8 @@ def expenses_view(company=None):
     # ПО МЕСЯЦАМ — для анализа сезонности (выручка/прибыль/расходы/чистая по каждому месяцу).
     mrev = {}
     sales_by_day = []   # дневные продажи — чтобы фронт мог посчитать выручку/прибыль за ЛЮБОЙ период
-    if supa_on() and co == BIZMART_ID:
+    if supa_on() and co == BIZMART_ID and sd is not None:
         try:
-            sd = _supa_all("sales_daily",
-                           "?company_id=eq.%s&select=date,sales,profit&order=date.asc" % _q(co))
             for r in (sd or []):
                 dd = r.get("date") or ""
                 if dd:
@@ -7563,38 +7751,51 @@ def ads_search_behaviors(q):
 def ads_campaigns():
     if not ads_on():
         return {"campaigns": [], "configured": False}
-    d = _ads_req("GET", _act() + "/campaigns",
-                 {"fields": "name,status,effective_status,objective,daily_budget,created_time", "limit": 50})
+    # Четыре независимых чтения Meta — одновременно, а не по очереди (было ~5 с, это плитка
+    # «Реклама» на «Главной» и список кампаний). Ошибка списка кампаний — как раньше, наружу;
+    # ошибки остальных трёх — как раньше, молча (их данные просто пустые).
+    act = _act()
+    (d, d_err), (di, di_err), (dt, dt_err), (asd, asd_err) = _par(
+        lambda: _ads_req("GET", act + "/campaigns",
+                         {"fields": "name,status,effective_status,objective,daily_budget,created_time", "limit": 50}),
+        lambda: _ads_req("GET", act + "/insights",
+                         {"level": "campaign", "fields": "campaign_id,spend,reach,impressions,clicks,actions",
+                          "date_preset": "maximum", "limit": 200}),
+        # Расход за СЕГОДНЯ по кампаниям — реальный признак «крутится сейчас»
+        # (поле status у кампании остаётся ACTIVE, даже когда группы объявлений на паузе).
+        lambda: _ads_req("GET", act + "/insights",
+                         {"level": "campaign", "fields": "campaign_id,spend",
+                          "date_preset": "today", "limit": 200}),
+        # Активно откручивающиеся группы объявлений: даёт (а) какие кампании реально
+        # доставляются и (б) бюджет с уровня групп, если на кампании он нулевой (CBO выкл.).
+        lambda: _ads_req("GET", act + "/adsets",
+                         {"fields": "campaign_id,daily_budget,effective_status",
+                          "filtering": json.dumps([{"field": "effective_status", "operator": "IN",
+                                                    "value": ["ACTIVE"]}]),
+                          "limit": 200}))
+    if d_err is not None:
+        raise d_err
     ins = {}
     try:
-        di = _ads_req("GET", _act() + "/insights",
-                      {"level": "campaign", "fields": "campaign_id,spend,reach,impressions,clicks,actions",
-                       "date_preset": "maximum", "limit": 200})
+        if di_err is not None:
+            raise di_err
         for r in (di.get("data") or []):
             ins[r.get("campaign_id")] = r
     except Exception:
         pass
-    # Расход за СЕГОДНЯ по кампаниям — реальный признак «крутится сейчас»
-    # (поле status у кампании остаётся ACTIVE, даже когда группы объявлений на паузе).
     today = {}
     try:
-        dt = _ads_req("GET", _act() + "/insights",
-                      {"level": "campaign", "fields": "campaign_id,spend",
-                       "date_preset": "today", "limit": 200})
+        if dt_err is not None:
+            raise dt_err
         for r in (dt.get("data") or []):
             today[r.get("campaign_id")] = _num(r.get("spend", 0))
     except Exception:
         pass
-    # Активно откручивающиеся группы объявлений: даёт (а) какие кампании реально
-    # доставляются и (б) бюджет с уровня групп, если на кампании он нулевой (CBO выкл.).
     live_camps = set()
     adset_budget = {}
     try:
-        asd = _ads_req("GET", _act() + "/adsets",
-                       {"fields": "campaign_id,daily_budget,effective_status",
-                        "filtering": json.dumps([{"field": "effective_status", "operator": "IN",
-                                                  "value": ["ACTIVE"]}]),
-                        "limit": 200})
+        if asd_err is not None:
+            raise asd_err
         for a in (asd.get("data") or []):
             cid = a.get("campaign_id")
             if cid:
@@ -7986,7 +8187,7 @@ def ads_create(p):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, code, obj):
+    def _send(self, code, obj, extra=None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         # сжатие: крупные JSON (дашборд аренды ~750 КБ) ужимаются в ~10 раз → ответ резче
         gz = False
@@ -8006,12 +8207,45 @@ class Handler(BaseHTTPRequestHandler):
         if gz:
             self.send_header("Content-Encoding", "gzip")
             self.send_header("Vary", "Accept-Encoding")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_page(self, raw, gz, etag, cache="no-cache"):
+        """HTML-страница: с ETag (повторное открытие → 304 без тела) и сжатием gzip, если
+        браузер его принимает. no-cache = браузер всегда сверяется с сервером, поэтому
+        новая версия кабинета видна сразу, а неизменённая не качается заново."""
+        if etag and _etag_match(self.headers.get("If-None-Match"), etag):
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache)
+            self.send_header("Vary", "Accept-Encoding")
+            self.end_headers()
+            return
+        use_gz = gz is not None and _accepts_gzip(self.headers)
+        body = gz if use_gz else raw
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", cache)
+        if etag:
+            self.send_header("ETag", etag)
+        self.send_header("Vary", "Accept-Encoding")
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except Exception:
+            pass
+
     def do_OPTIONS(self):
-        self._send(200, {})
+        # Предварительный запрос браузера (CORS) перед каждым запросом с заголовками входа
+        # (кабинет на Vercel → сервер). Max-Age: браузер запоминает разрешение (Chrome — до 2 ч)
+        # и не тратит лишний круг до сервера перед каждым запросом к тому же адресу.
+        self._send(200, {}, {"Access-Control-Max-Age": "86400"})
 
     def _user(self):
         # БЕЗОПАСНОСТЬ: если пользователи не заданы вовсе — НИКОГО не пускаем (fail-closed).
@@ -8034,21 +8268,23 @@ class Handler(BaseHTTPRequestHandler):
         return self._user() is not None
 
     def _gps_html_send(self):
-        """Страница GPS-пульта. Данных в файле нет, читаем с диска: в памяти процесса не держим."""
+        """Страница GPS-пульта. Данных в файле нет, читаем с диска: в памяти процесса не держим.
+        ETag — по размеру и времени файла: повторное открытие получает 304 без чтения файла."""
+        path = os.path.join(HERE, "..", "gps.html")
         try:
-            with open(os.path.join(HERE, "..", "gps.html"), "rb") as f:
+            stt = os.stat(path)
+        except Exception:
+            return self._send(404, {"error": "не найдено"})
+        etag = 'W/"g%x-%x"' % (stt.st_size, int(stt.st_mtime))
+        if _etag_match(self.headers.get("If-None-Match"), etag):
+            return self._send_page(b"", None, etag)
+        try:
+            with open(path, "rb") as f:
                 data = f.read()
         except Exception:
             return self._send(404, {"error": "не найдено"})
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        try:
-            self.wfile.write(data)
-        except Exception:
-            pass
+        gz = gzip.compress(data, 6) if _accepts_gzip(self.headers) else None
+        self._send_page(data, gz, etag)
 
     def _gps_get(self):
         """GET /api/gps/*: обычный вход (X-Auth/X-Login) или личная ссылка (X-GPS-Key, только чтение карты)."""
@@ -9339,16 +9575,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._gps_html_send()
         # Свой фронтенд для деплоев без отдельного статического хостинга (не-Бизмарт компании).
         if _root or self.path.startswith("/index.html"):
-            data = _index_html()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            try:
-                self.wfile.write(data)
-            except Exception:
-                pass
-            return
+            raw, gz, etag = _index_html_variants()
+            return self._send_page(raw, gz, etag)
         if self.path.startswith("/api/health"):
             ok = bool(CFG.get("AMO_TOKEN")) and bool(CFG.get("AMO_SUBDOMAIN"))
             return self._send(200, {"ok": ok, "account": CFG.get("AMO_SUBDOMAIN")})
@@ -9609,10 +9837,17 @@ class Handler(BaseHTTPRequestHandler):
             if _co != BIZMART_ID:
                 # Wildberries отключён: у этой компании нет источника данных.
                 return self._send(200, {"error": "Источник данных не подключён"})
+            # part=dept — только «средний чек по отделам» для дашборда (~1 КБ вместо 0,7–1,2 МБ
+            # полного отчёта). Без параметра — как раньше (копии фронта других компаний).
+            _part = (_q.get("part", [""])[0] or "").strip()
             try:
                 if _rf and _rt:   # произвольный период с календаря
-                    return self._send(200, get_assortment_range(_rf, _rt))
-                return self._send(200, get_assortment(days))
+                    _res = get_assortment_range(_rf, _rt)
+                else:
+                    _res = get_assortment(days)
+                if _part == "dept" and isinstance(_res, dict):
+                    _res = {k: _res[k] for k in _ASSORT_DEPT_KEYS if k in _res}
+                return self._send(200, _res)
             except Exception as e:
                 return self._send(200, {"error": "Нет связи с 1С: " + str(e), "groups": []})
         if self.path.startswith("/api/forecast"):
@@ -9704,6 +9939,8 @@ class Handler(BaseHTTPRequestHandler):
                 "assort_periods": len(_assort_cache), "assort_ranges": len(_assort_range_cache),
                 "rent_docs": len(_RENT_DOC_CACHE),
                 "rent_docs_mb": round(_deep_size(_RENT_DOC_CACHE) / 1048576.0, 1),
+                "rent_build_n": len(_RENT_BUILD_CACHE),
+                "rent_build_mb": round(_deep_size(_RENT_BUILD_CACHE) / 1048576.0, 1),
                 "goods_n": len(_goods.get("goods") or []),
                 "goods_mb": round(_deep_size(_goods.get("goods")) / 1048576.0, 1),
                 "cache_top_mb": sorted(((k, round(_deep_size(v) / 1048576.0, 1)) for k, v in list(_cache.items())),
