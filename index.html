@@ -1710,6 +1710,7 @@
   }
   // обёртка над fetch: подставляет логин+пароль в заголовки, ловит 401 → показывает вход
   const _apiInflight={};
+  function _apiInflightReset(){ try{ Object.keys(_apiInflight).forEach(function(k){ delete _apiInflight[k]; }); }catch(e){} }
   async function apiFetch(path,opts,base){
     opts=opts||{}; const h=Object.assign({},opts.headers||{}); const p=getPw(); const lg=getLg();
     if(p) h['X-Auth']=p; if(lg) h['X-Login']=lg; opts.headers=h;
@@ -1723,15 +1724,23 @@
     if(!opts.method && !opts.body && !opts.signal){
       // Одинаковые GET, ушедшие одновременно (прогноз с «Главной» и с дашборда при входе, двойной
       // клик по разделу), идут к серверу одним запросом; каждый получает свою копию ответа.
-      const key=base+path+'|'+(lg||'');
-      let pr=_apiInflight[key];
-      if(!pr){
-        pr=_apiInflight[key]=fetch(base+path,opts);
-        const done=function(){ if(_apiInflight[key]===pr) delete _apiInflight[key]; };
+      // В ключе и логин, и пароль: после смены пользователя на общем компьютере чужой ответ
+      // не достанется. К запросу старше 15 с не цепляемся (мог зависнуть).
+      const key=base+path+'|'+(lg||'')+'|'+(p||'');
+      let ent=_apiInflight[key];
+      if(!ent || Date.now()-ent.t>15000){
+        const pr=fetch(base+path,opts);
+        ent=_apiInflight[key]={pr:pr,t:Date.now()};
+        const mine=ent;
+        const done=function(){ if(_apiInflight[key]===mine) delete _apiInflight[key]; };
         pr.then(done,done);
       }
-      r=(await pr).clone();
-    } else r=await fetch(base+path,opts);
+      r=(await ent.pr).clone();
+    } else {
+      // запись: данные на сервере меняются — уже летящие GET не должны достаться новым читателям
+      _apiInflightReset();
+      r=await fetch(base+path,opts);
+    }
     if(r.status===401){
       // НЕ выкидываем автоматически (сервер мог моргнуть/проснуться). Просто сообщаем вызвавшему.
       // Из входа выходим только вручную кнопкой «Выход» — чтобы не нервировать повторными логинами.
@@ -1986,7 +1995,7 @@
     try{
       const h={'X-Auth':val}; if(lg) h['X-Login']=lg;
       const r=await fetch(ONEC_BASE+'/api/auth',{headers:h});
-      if(r.ok){ const d=await r.json(); try{ localStorage.removeItem('shturval_demo'); }catch(e){} setPw(val); setLg(lg); applyUser(d); showLogin(false); _syncUrlKey(); if(canSee('dash')) loadDashSales(true); }
+      if(r.ok){ const d=await r.json(); try{ localStorage.removeItem('shturval_demo'); }catch(e){} _apiInflightReset(); setPw(val); setLg(lg); applyUser(d); showLogin(false); _syncUrlKey(); if(canSee('dash')) loadDashSales(true); }
       else { err.textContent='Неверный логин или пароль. Попробуй ещё раз.'; }
     }catch(e){ err.textContent='Нет связи с сервером. Обнови страницу.'; }
     btn.disabled=false; btn.textContent='Войти';
@@ -2030,6 +2039,7 @@
   }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',function(){ bootAuth(); }); else setTimeout(bootAuth,0);
   function logout(){
+    try{ _apiInflightReset(); }catch(e){}   // летящие запросы прежнего пользователя — не для следующего
     var sess=_sessionMode();
     try{ localStorage.removeItem('shturval_demo'); }catch(e){}   // подчистить старый демо-флаг (демо-режим удалён)
     clearPw();
@@ -4770,7 +4780,7 @@
       if(d && d.ready===false){                       // считается в фоне — ждём
         _trackTries++;
         renderRentGps({calc:true});
-        if(_trackTries<40){ clearTimeout(_trackTimer); _trackTimer=setTimeout(trackLoad,4000); }
+        if(_trackTries<40 && !document.hidden){ clearTimeout(_trackTimer); _trackTimer=setTimeout(trackLoad,4000); }
         return;
       }
       _trackTries=0; TRACK=d; if(d&&d.interval_km) TRACK_IV=d.interval_km;

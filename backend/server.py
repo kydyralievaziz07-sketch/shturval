@@ -570,8 +570,9 @@ _cache = {}
 _cache_ttl = {}      # ключ -> его срок; нужен, чтобы выметать протухшее (ключи поиска не копились)
 def cached(key, ttl, producer):
     now = time.time()
-    if key in _cache and now - _cache[key][0] < ttl:
-        return _cache[key][1]
+    ent = _cache.get(key)       # одно чтение: другой поток может выместь ключ между двумя
+    if ent is not None and now - ent[0] < ttl:
+        return ent[1]
     val = producer()
     _cache[key] = (now, val)
     _cache_ttl[key] = ttl
@@ -1125,7 +1126,8 @@ def rent_build(period=None, company=None):
     _rent_build_trim()
     return result
 
-_RENT_BUILD_KEEP = 4   # готовых ответов в памяти не больше N (каждый ~2–3 МБ объектов Python)
+_RENT_BUILD_KEEP = 8   # готовых ответов в памяти не больше N (каждый ~2–3 МБ объектов Python);
+                       # у владельца обычно 4–5 ключей (два проката, «ИТОГО», выбранный месяц)
 
 def _rent_build_trim():
     """Раньше ответы за каждый открытый месяц (и обоих прокатов) лежали в памяти до перезапуска:
@@ -5630,7 +5632,12 @@ _SALES_HIST_TTL = 60
 _FORECAST_CACHE = {"t": 0.0, "data": None}
 _FORECAST_TTL = 60
 
+# Поколение данных sales_daily: растёт при каждой записи дня. Расчёт, начатый до записи,
+# не кладёт свой (уже устаревший) результат в кэш — иначе он прожил бы ещё 60 с.
+_SALES_GEN = [0]
+
 def _sales_hist_bust():
+    _SALES_GEN[0] += 1
     _SALES_HIST_CACHE.clear()
     _FORECAST_CACHE["data"] = None
 
@@ -5642,6 +5649,7 @@ def sales_history(days=14):
     ent = _SALES_HIST_CACHE.get(days)
     if ent and (time.time() - ent[0]) < _SALES_HIST_TTL:
         return ent[1]
+    gen = _SALES_GEN[0]
     try:
         # только нужные колонки: в строке дня ещё лежит `detail` (все чеки дня, ~20 КБ) —
         # с select=* 400 дней весили 8,4 МБ и разворачивались в памяти сервера на каждом
@@ -5656,6 +5664,8 @@ def sales_history(days=14):
     except Exception as e:
         return {"days": [], "error": str(e)}
     res = {"days": out}
+    if gen != _SALES_GEN[0]:
+        return res              # пока читали, записали новый день — в кэш не кладём
     _SALES_HIST_CACHE[days] = (time.time(), res)
     try:
         if len(_SALES_HIST_CACHE) > 6:          # разные «days» — не копим
@@ -5775,8 +5785,9 @@ def build_forecast():
     c = _FORECAST_CACHE
     if c["data"] is not None and (time.time() - c["t"]) < _FORECAST_TTL:
         return c["data"]
+    gen = _SALES_GEN[0]
     res = _build_forecast()
-    if isinstance(res, dict) and not res.get("error"):
+    if isinstance(res, dict) and not res.get("error") and gen == _SALES_GEN[0]:
         c["t"], c["data"] = time.time(), res
     return res
 
