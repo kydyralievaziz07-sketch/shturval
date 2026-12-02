@@ -8258,6 +8258,45 @@ class Handler(BaseHTTPRequestHandler):
         # и не тратит лишний круг до сервера перед каждым запросом к тому же адресу.
         self._send(200, {}, {"Access-Control-Max-Age": "86400"})
 
+    def do_HEAD(self):
+        """HEAD (так проверяют сайт мониторинги и curl -I): раньше 501. Для страницы кабинета,
+        GPS-страницы и /api/health отдаём те же заголовки, что у GET, без тела. API с данными
+        по HEAD не считаем (расчёты тяжёлые) — 405 с подсказкой Allow."""
+        p = self.path.split("?", 1)[0]
+        if not (p == "/" or p.startswith("/index.html") or p.startswith("/gps")
+                or p.startswith("/api/health")):
+            self.send_response(405)
+            self.send_header("Allow", "GET, POST, OPTIONS")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        real = self.wfile
+
+        class _HeadWriter(object):
+            # заголовки уходят как есть, всё после них (тело) — глотаем
+            swallow = False
+            def write(self, b):
+                return len(b) if self.swallow else real.write(b)
+            def flush(self):
+                try:
+                    real.flush()
+                except Exception:
+                    pass
+
+        w = _HeadWriter()
+        self.wfile = w
+        _orig_flush = self.flush_headers
+
+        def _flush_then_swallow():
+            _orig_flush()
+            w.swallow = True
+        self.flush_headers = _flush_then_swallow
+        try:
+            self.do_GET()
+        finally:
+            self.flush_headers = _orig_flush
+            self.wfile = real
+
     def _user(self):
         # БЕЗОПАСНОСТЬ: если пользователи не заданы вовсе — НИКОГО не пускаем (fail-closed).
         if not USERS and not USERS_BY_LOGIN:
