@@ -10,15 +10,18 @@ const MOBILE = flags.includes('--mobile');
 const SHOTS = flags.includes('--shots');
 const tabsArg = (flags.find(f => f.startsWith('--tabs=')) || '').slice(7);
 const DIR = path.dirname(new URL(import.meta.url).pathname);
+const PORT = +(process.env.POLYGON_PORT || 8787);          // порт полигона (см. ro-proxy.mjs)
+const ORIGIN = 'http://localhost:' + PORT;
 const outDir = path.join(process.env.POLYGON_DIR || path.join(os.tmpdir(), 'shturval-polygon'), OUT);   // вне репозитория: внутри боевые данные
 fs.mkdirSync(outDir, { recursive: true });
 
 const env = {};
-for (const l of fs.readFileSync(path.join(DIR, '..', '..', 'backend', 'secret.env'), 'utf8').split('\n')) {
+for (const l of fs.readFileSync(process.env.POLYGON_SECRET || path.join(DIR, '..', '..', 'backend', 'secret.env'), 'utf8').split('\n')) {
   const m = l.match(/^([A-Z0-9_]+)=(.*)$/); if (m) env[m[1]] = m[2].trim().replace(/^['"]|['"]$/g, '');
 }
 const RENT = ['rentdash', 'renttasks', 'rentnotes', 'rentcars', 'rentlist', 'rentalert', 'rentexp', 'renthanded', 'rentanalysis', 'rentplan', 'rentclients', 'rentcalendar', 'rentgps', 'rentaudit'];
 let PLAN = [
+  ['home', 'home'],
   ...['dash', 'prod', 'sales', 'assort', 'report', 'analytics', 'supl', 'fin', 'exp'].map(t => ['shop', t]),
   ...['ads', 'adsreport', 'adsanalysis'].map(t => ['mkt', t]),
   ...RENT.map(t => ['rent', t]),
@@ -41,7 +44,19 @@ let pending = 0, lastNet = Date.now();
 page.on('pageerror', e => errors.push({ type: 'pageerror', tab: cur, msg: String(e && e.message || e).slice(0, 400) }));
 page.on('console', m => { if (m.type() === 'error') { const t = m.text(); if (!/Failed to load resource|net::ERR|favicon/.test(t)) errors.push({ type: 'console', tab: cur, msg: t.slice(0, 400) }); } });
 const apiSeen = new Set();
-page.on('request', r => { if (r.url().includes('/api/')) { pending++; lastNet = Date.now(); apiSeen.add(r.method() + ' ' + new URL(r.url()).pathname); } });
+const apiByTab = {};      // какие запросы к API ушли на каждой вкладке (и при входе — 'boot')
+const blocked = [];
+// Страховка «только чтение»: браузер ходит только в полигон и за шрифтами/библиотеками.
+// Всё остальное (в том числе боевой сервер напрямую) обрывается и попадает в отчёт.
+const ALLOW = [/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, /^https:\/\/cdn\.jsdelivr\.net\//, /^https:\/\/open\.er-api\.com\//];
+await page.setRequestInterception(true);
+page.on('request', r => {
+  const url = r.url();
+  const ok = url.startsWith(ORIGIN + '/') || url.startsWith('data:') || url.startsWith('blob:') || (r.method() === 'GET' && ALLOW.some(re => re.test(url)));
+  if (!ok) { blocked.push(r.method() + ' ' + url.slice(0, 200)); return r.abort().catch(() => { }); }
+  r.continue().catch(() => { });
+});
+page.on('request', r => { if (r.url().includes('/api/')) { pending++; lastNet = Date.now(); const u = new URL(r.url()); apiSeen.add(r.method() + ' ' + u.pathname); (apiByTab[cur] = apiByTab[cur] || []).push(r.method() + ' ' + decodeURIComponent(u.pathname + u.search)); } });
 const done = r => { if (r.url().includes('/api/')) { pending = Math.max(0, pending - 1); lastNet = Date.now(); } };
 page.on('requestfinished', done); page.on('requestfailed', done);
 page.on('dialog', d => d.dismiss().catch(() => { }));
@@ -60,8 +75,15 @@ async function settle(max = 45000, quiet = 1200) {
   }
   return false;
 }
-await page.goto('http://localhost:8787' + PAGE, { waitUntil: 'domcontentloaded', timeout: 60000 });
+const tBoot = Date.now();
+await page.goto(ORIGIN + PAGE, { waitUntil: 'domcontentloaded', timeout: 60000 });
+const tDom = Date.now() - tBoot;
 await settle(90000, 2500);
+const tReady = Date.now() - tBoot;
+const pm = await page.metrics();   // сколько процессор потратил на открытие (скрипты, вёрстка) и память страницы
+const bootPerf = { domMs: tDom, readyMs: tReady, scriptMs: Math.round(pm.ScriptDuration * 1000), taskMs: Math.round(pm.TaskDuration * 1000),
+  layoutMs: Math.round(pm.LayoutDuration * 1000), heapMB: +(pm.JSHeapUsedSize / 1048576).toFixed(1), nodes: pm.Nodes };
+console.log('bootPerf', JSON.stringify(bootPerf));
 const boot = await page.evaluate(() => ({
   loginHidden: (() => { const l = document.getElementById('login'); return !l || getComputedStyle(l).display === 'none'; })(),
   user: (typeof USER !== 'undefined') ? { name: USER.name, sections: USER.sections, owner: USER.owner, company: USER.company } : null,
@@ -70,7 +92,7 @@ const boot = await page.evaluate(() => ({
   version: (document.querySelector('.side-foot') || {}).textContent ? document.querySelector('.side-foot').textContent.trim().slice(0, 40) : '',
 }));
 console.log('boot', JSON.stringify(boot));
-const result = { boot, tabs: {}, slow: [] };
+const result = { boot, bootPerf, tabs: {}, slow: [] };
 for (const [mod, tab] of PLAN) {
   cur = (mod || '-') + ':' + tab;
   const ok = await page.evaluate((mod, tab) => {
@@ -99,8 +121,9 @@ for (const [mod, tab] of PLAN) {
   if (SHOTS) await page.screenshot({ path: path.join(outDir, cur.replace(':', '_') + '.png'), fullPage: false });
   console.log(cur.padEnd(22), ok, 'vis=' + info.visible, 'len=' + (info.text || '').length, 'btn=' + info.buttons, settled ? '' : 'SLOW');
 }
-result.errors = errors; result.api = [...apiSeen].sort();
+result.errors = errors; result.api = [...apiSeen].sort(); result.apiByTab = apiByTab; result.blocked = blocked;
 console.log('api:', result.api.join(' · '));
 fs.writeFileSync(path.join(outDir, 'result.json'), JSON.stringify(result, null, 1));
+console.log('blocked:', blocked.length); blocked.slice(0, 10).forEach(b => console.log('  ', b));
 console.log('errors:', errors.length); errors.slice(0, 30).forEach(e => console.log(' ', e.type, e.tab, e.msg));
 await browser.close();
