@@ -105,6 +105,8 @@
   #toast{position:fixed;z-index:1300;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 130px);background:rgba(20,24,32,.92);color:#fff;padding:10px 16px;border-radius:14px;font-size:14px;max-width:88vw;text-align:center}
   .me{width:26px;height:26px}
   .me svg{width:100%;height:100%;filter:drop-shadow(0 2px 3px rgba(0,0,0,.4));transition:transform .3s}
+  .rbtn.off{opacity:.55;position:relative}
+  .rbtn.off::after{content:"";position:absolute;left:9px;right:9px;top:50%;height:3px;background:var(--red);transform:rotate(-45deg);border-radius:2px}
   .cam{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:14px;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
   .cam.new{box-shadow:0 0 0 3px #ffd60a,0 1px 4px rgba(0,0,0,.4)}
   .cam.ap{opacity:.85;border-style:dashed}
@@ -129,6 +131,7 @@
   <button class="rbtn" id="bFollow" aria-label="Где я">📍</button>
   <button class="rbtn" id="bVoice" aria-label="Голос">🔊</button>
   <button class="rbtn" id="bList" aria-label="Список камер">📋</button>
+  <button class="rbtn" id="bCross" aria-label="Светофоры: показать или скрыть">🚦</button>
   <button class="rbtn" id="bAdd" aria-label="Отметить камеру или пост">➕</button>
 </div>
 
@@ -149,7 +152,8 @@
   <div class="opt" id="voices"></div>
   <div class="opt" style="margin-top:8px"><button id="vTest">▶ Проверить голос</button></div>
   <h3>Показывать</h3>
-  <div class="opt" id="filters"></div>
+  <div class="opt" id="presets"></div>
+  <div class="opt" id="filters" style="margin-top:8px"></div>
   <h3>Тема</h3>
   <div class="opt" id="themes"></div>
   <h3>Поездка</h3>
@@ -178,7 +182,7 @@ const LS = {get(k,d){try{const v=localStorage.getItem('cam_'+k);return v==null?d
 
 /* ---------- типы ---------- */
 const TYPES = {
-  cross:{t:'Перекрёсток',c:'#e5384f',i:'🚦'},
+  cross:{t:'Перекрёсток (светофор)',c:'#e5384f',i:'🚦'},
   speed:{t:'Скорость',c:'#ff7a00',i:'📸'},
   bridge:{t:'Путепровод',c:'#7b4ff0',i:'🌉'},
   mobile:{t:'Передвижная',c:'#0a84ff',i:'🚐'},
@@ -496,6 +500,10 @@ document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>openSheet(nul
 $('#bMenu').onclick=()=>{renderMenu();openSheet('menu')};
 $('#bList').onclick=()=>{renderList();openSheet('list')};
 $('#bVoice').onclick=()=>{const order=['fun','calm','strict','beep','off'];voiceMode=order[(order.indexOf(voiceMode)+1)%order.length];LS.set('voice',voiceMode);setVoiceBtn();toast('Голос: '+VOICES[voiceMode].t);if(voiceMode!=='off')say(voiceMode==='fun'?'Йоу! Я на связи.':'Голос включён.',true)};
+function setCrossBtn(){const off=!filters.cross;$('#bCross').classList.toggle('off',off);$('#bCross').title=off?'Светофоры скрыты':'Светофоры показаны'}
+function setCross(on){filters.cross=on?1:0;LS.set('filters',filters);draw();setCrossBtn();tick()}
+$('#bCross').onclick=()=>{const on=!filters.cross;setCross(on);toast(on?'🚦 Камеры на перекрёстках снова показываю':'Светофоры скрыты 👌 Только камеры скорости: трассы, путепроводы, передвижные');if(running)say(on?'Перекрёстки снова со мной.':(voiceMode==='fun'?'Окей, про светофоры молчу. Только скорость.':'Предупреждаю только о камерах скорости.'),true)};
+setCrossBtn();
 function setVoiceBtn(){$('#bVoice').textContent=voiceMode==='off'?'🔇':(voiceMode==='beep'?'🔔':'🔊');$('#bVoice').classList.toggle('on',voiceMode==='fun')}
 setVoiceBtn();
 const QUICK=[['Каракол (север, через Чолпон-Ату)',[42.4907,78.3936],[42.65,77.08]],['Каракол (юг, через Боконбаево)',[42.4907,78.3936],[42.12,76.99]],['Чолпон-Ата',[42.6496,77.0826]],['Балыкчы',[42.4600,76.1870]],['Токмок',[42.8389,75.2915]],['Центр Бишкека',[42.8746,74.6122]]];
@@ -506,7 +514,8 @@ async function routeVia(dest,via,label){
 function renderMenu(){
   const q=$('#quick');q.innerHTML='';for(const [n,p,via] of QUICK){const b=document.createElement('button');b.textContent=n;b.onclick=()=>{openSheet(null);routeVia(p,via,n.split(' (')[0])};q.appendChild(b)}
   const v=$('#voices');v.innerHTML='';for(const k in VOICES){const b=document.createElement('button');b.textContent=VOICES[k].t;b.className=k===voiceMode?'on':'';b.onclick=()=>{voiceMode=k;LS.set('voice',k);setVoiceBtn();renderMenu()};v.appendChild(b)}
-  const f=$('#filters');f.innerHTML='';for(const k in TYPES){const n=allCams().filter(c=>c.type===k).length;const b=document.createElement('button');b.textContent=TYPES[k].i+' '+TYPES[k].t+' · '+n;b.className=filters[k]?'on':'';b.onclick=()=>{filters[k]=filters[k]?0:1;LS.set('filters',filters);draw();renderMenu()};f.appendChild(b)}
+  const pr=$('#presets');pr.innerHTML='';for(const [k,n] of [['all','Все камеры'],['speed','📸 Только скорость (без светофоров)']]){const b=document.createElement('button');b.textContent=n;b.className=(k==='speed')===!filters.cross?'on':'';b.onclick=()=>{setCross(k==='all');renderMenu()};pr.appendChild(b)}
+  const f=$('#filters');f.innerHTML='';for(const k in TYPES){const n=allCams().filter(c=>c.type===k).length;const b=document.createElement('button');b.textContent=TYPES[k].i+' '+TYPES[k].t+' · '+n;b.className=filters[k]?'on':'';b.onclick=()=>{filters[k]=filters[k]?0:1;LS.set('filters',filters);draw();setCrossBtn();tick();renderMenu()};f.appendChild(b)}
   const t=$('#themes');t.innerHTML='';for(const [k,n] of [['auto','🌗 Авто'],['light','☀️ Светлая'],['dark','🌙 Тёмная']]){const b=document.createElement('button');b.textContent=n;b.className=(LS.get('theme','auto')===k)?'on':'';b.onclick=()=>{LS.set('theme',k);applyTheme();renderMenu()};t.appendChild(b)}
   const s=$('#stats');const h=Math.round(stats.time/60);
   s.innerHTML=`<div><b>${stats.km.toFixed(1)}</b><span>км проехано</span></div><div><b>${Math.round(stats.max)}</b><span>макс. км/ч</span></div><div><b>${stats.passed}</b><span>камер пройдено</span></div><div><b>${stats.over}</b><span>«сфоткали» (превышение)</span></div><div><b>${stats.trips}</b><span>поездок</span></div><div><b>${(Math.max(0,stats.passed-stats.over)*1000).toLocaleString('ru-RU')}</b><span>сом сэкономлено* 😎</span></div>`;
@@ -521,7 +530,7 @@ let lzone=null;
 function renderList(){
   const z=$('#lzone');z.innerHTML='';for(const k of [null,...ZONES]){const b=document.createElement('button');b.textContent=k||'Все';b.className=lzone===k?'on':'';b.onclick=()=>{lzone=k;renderList()};z.appendChild(b)}
   const q=$('#lq').value.trim().toLowerCase();
-  let arr=allCams().filter(c=>(!lzone||c.zone===lzone)&&(!q||c.name.toLowerCase().includes(q)));
+  let arr=allCams().filter(c=>filters[c.type]&&(!lzone||c.zone===lzone)&&(!q||c.name.toLowerCase().includes(q)));
   arr=arr.map(c=>({c,d:me?dist(me,[c.lat,c.lon]):null})).sort((a,b)=>a.d!=null?a.d-b.d:a.c.name.localeCompare(b.c.name,'ru'));
   const box=$('#litems');box.innerHTML='';
   for(const {c,d} of arr.slice(0,300)){const T=TYPES[c.type]||TYPES.speed;const b=document.createElement('button');b.className='li';
