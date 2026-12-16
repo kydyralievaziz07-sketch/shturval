@@ -8264,7 +8264,7 @@ class Handler(BaseHTTPRequestHandler):
         по HEAD не считаем (расчёты тяжёлые) — 405 с подсказкой Allow."""
         p = self.path.split("?", 1)[0]
         if not (p == "/" or p.startswith("/index.html") or p.startswith("/gps")
-                or p.startswith("/api/health")):
+                or p.startswith("/kamery") or p.startswith("/api/health")):
             self.send_response(405)
             self.send_header("Allow", "GET, POST, OPTIONS")
             self.send_header("Content-Length", "0")
@@ -8317,10 +8317,10 @@ class Handler(BaseHTTPRequestHandler):
     def _authed(self):
         return self._user() is not None
 
-    def _gps_html_send(self):
-        """Страница GPS-пульта. Данных в файле нет, читаем с диска: в памяти процесса не держим.
-        ETag — по размеру и времени файла: повторное открытие получает 304 без чтения файла."""
-        path = os.path.join(HERE, "..", "gps.html")
+    def _gps_html_send(self, name="gps.html"):
+        """Страница GPS-пульта (или навигатора камер kamery.html). Данных в файле нет, читаем с диска:
+        в памяти процесса не держим. ETag — по размеру и времени файла: повторное открытие получает 304."""
+        path = os.path.join(HERE, "..", name)
         try:
             stt = os.stat(path)
         except Exception:
@@ -9623,6 +9623,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(402, {"error": PAY_LOCK_MSG, "paylock": PAY_LOCK_MSG})
         if self.path.split("?", 1)[0] == "/gps.html":
             return self._gps_html_send()
+        # Навигатор камер (Бишкек и трасса на Каракол): открытые данные, без входа.
+        if self.path.split("?", 1)[0] in ("/kamery.html", "/kamery"):
+            return self._gps_html_send("kamery.html")
         # Свой фронтенд для деплоев без отдельного статического хостинга (не-Бизмарт компании).
         if _root or self.path.startswith("/index.html"):
             raw, gz, etag = _index_html_variants()

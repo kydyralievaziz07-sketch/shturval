@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#11151c">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'unsafe-inline' https://cdnjs.cloudflare.com; img-src 'self' data: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://cdnjs.cloudflare.com; connect-src https://router.project-osrm.org https://nominatim.openstreetmap.org https://overpass-api.de https://overpass.kumi.systems; base-uri 'none'; form-action 'none'">
+<title>Камеры · навигатор Бишкек — Каракол</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='8' width='22' height='16' rx='4' fill='%23ff3b5c'/%3E%3Cpath d='M24 13l6-4v14l-6-4z' fill='%23ff3b5c'/%3E%3Ccircle cx='13' cy='16' r='4' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" integrity="sha512-Zcn6bjR/8RZbLEpLIeOwNtzREBAJnUKESxces60Mpoj+2okopSAcSUIUOseddDm0cxnGQzxIR7vJgsLZbdLE3w==" crossorigin="anonymous">
+<style>
+  :root{
+    --bg:#eef1f6; --panel:#ffffff; --panel2:#f1f4f9; --line:#dfe4ec; --text:#1b2030; --muted:#697586;
+    --accent:#2f6fed; --red:#e5384f; --amber:#e08a00; --green:#12a150; --violet:#7b4ff0;
+    --shadow:0 6px 24px rgba(20,30,50,.18); --r:16px;
+  }
+  body.dark{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1f232c; --line:#2a2f3b; --text:#e9ecf2; --muted:#9aa3b2;
+    --accent:#5b93ff; --shadow:0 6px 24px rgba(0,0,0,.55);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden;overscroll-behavior:none}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--text);font-size:15px;line-height:1.35;-webkit-text-size-adjust:100%}
+  button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+  input,select{font:inherit;font-size:16px;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px 12px;width:100%}
+  [hidden]{display:none!important}
+  #map{position:fixed;inset:0;background:var(--bg)}
+  body.dark .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.95) contrast(.9)}
+  .leaflet-container{font:inherit}
+  .leaflet-control-attribution{font-size:10px}
+  .leaflet-popup-content{margin:10px 12px;font-size:14px;line-height:1.4}
+  .pop b{font-size:15px}.pop .m{color:#697586;font-size:12.5px;margin-top:4px}
+  .pop .tag{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11.5px;font-weight:700;color:#fff;margin-right:4px}
+  .pop .act{display:flex;gap:6px;margin-top:8px}
+  .pop .act button{flex:1;padding:7px 8px;border-radius:9px;background:#2f6fed;color:#fff;font-size:13px;font-weight:600}
+  .pop .act button.g{background:#eef1f6;color:#1b2030}
+
+  /* верх */
+  #top{position:fixed;z-index:1000;top:calc(env(safe-area-inset-top) + 10px);left:10px;right:10px;display:flex;gap:8px;align-items:flex-start;pointer-events:none}
+  #top>*{pointer-events:auto}
+  .pill{background:var(--panel);border-radius:22px;box-shadow:var(--shadow);min-height:44px;display:flex;align-items:center;gap:8px;padding:0 14px;font-weight:600;font-size:14px}
+  .rbtn{width:44px;height:44px;border-radius:50%;background:var(--panel);box-shadow:var(--shadow);display:flex;align-items:center;justify-content:center;font-size:20px;flex:none}
+  .rbtn.on{background:var(--accent);color:#fff}
+  #search{flex:1;min-width:0;position:relative}
+  #search input{border-radius:22px;background:var(--panel);box-shadow:var(--shadow);border:0;min-height:44px;padding-left:40px}
+  #search .lupa{position:absolute;left:14px;top:12px;opacity:.6}
+  #sres{position:absolute;top:50px;left:0;right:0;background:var(--panel);border-radius:14px;box-shadow:var(--shadow);overflow:hidden;max-height:50vh;overflow-y:auto}
+  #sres button{display:block;width:100%;text-align:left;padding:11px 14px;border-bottom:1px solid var(--line);font-size:14px}
+  #sres button small{display:block;color:var(--muted);font-size:12px}
+
+  /* предупреждение */
+  #alert{position:fixed;z-index:1001;top:calc(env(safe-area-inset-top) + 64px);left:10px;right:10px;border-radius:var(--r);box-shadow:var(--shadow);padding:12px 14px;display:flex;gap:12px;align-items:center;background:var(--panel);border:2px solid transparent;transition:border-color .2s}
+  #alert.warn{border-color:var(--amber)}
+  #alert.danger{border-color:var(--red);animation:pulse 1s infinite}
+  @keyframes pulse{50%{box-shadow:0 0 0 6px rgba(229,56,79,.35)}}
+  #alert .sign{width:58px;height:58px;border-radius:50%;border:6px solid var(--red);background:#fff;color:#111;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:21px;flex:none}
+  #alert .dist{font-size:30px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1}
+  #alert .dist small{font-size:15px;font-weight:700;color:var(--muted)}
+  #alert .nm{font-size:13.5px;color:var(--muted);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #alert .body{flex:1;min-width:0}
+  #alert.safe .sign{border-color:var(--green)}
+
+  /* манёвр */
+  #turn{position:fixed;z-index:1001;left:10px;right:10px;top:calc(env(safe-area-inset-top) + 150px);background:#174ea6;color:#fff;border-radius:var(--r);box-shadow:var(--shadow);padding:10px 14px;display:flex;align-items:center;gap:12px}
+  #turn .ar{font-size:32px;width:40px;text-align:center}
+  #turn .t1{font-size:22px;font-weight:800}
+  #turn .t2{font-size:13px;opacity:.9}
+  #turn .x{margin-left:auto;font-size:20px;opacity:.8;padding:6px}
+
+  /* низ: спидометр + панель */
+  #bottom{position:fixed;z-index:1000;left:10px;right:10px;bottom:calc(env(safe-area-inset-bottom) + 10px);display:flex;gap:8px;align-items:flex-end;pointer-events:none}
+  #bottom>*{pointer-events:auto}
+  #speedo{width:96px;height:96px;border-radius:50%;background:var(--panel);box-shadow:var(--shadow);display:flex;flex-direction:column;align-items:center;justify-content:center;border:5px solid var(--green);flex:none;transition:border-color .2s}
+  #speedo.over{border-color:var(--red);background:#ffe3e7;color:#9b0019}
+  body.dark #speedo.over{background:#3a1018;color:#ffb3bf}
+  #speedo .v{font-size:36px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+  #speedo .u{font-size:11px;color:var(--muted);font-weight:600}
+  #panel{flex:1;background:var(--panel);border-radius:var(--r);box-shadow:var(--shadow);padding:10px 12px;min-width:0}
+  #panel .row{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--muted)}
+  #panel .row b{color:var(--text);font-size:15px;font-variant-numeric:tabular-nums}
+  #go{width:100%;margin-top:8px;padding:12px;border-radius:12px;background:var(--accent);color:#fff;font-weight:800;font-size:16px}
+  #go.stop{background:var(--red)}
+  #side{position:fixed;z-index:1000;right:10px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:8px}
+
+  /* листы */
+  .sheet{position:fixed;z-index:1200;left:0;right:0;bottom:0;max-height:82vh;background:var(--panel);border-radius:20px 20px 0 0;box-shadow:0 -10px 40px rgba(0,0,0,.3);padding:14px 16px calc(env(safe-area-inset-bottom) + 16px);overflow-y:auto}
+  .sheet h2{font-size:18px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center}
+  .sheet h2 button{font-size:22px;padding:2px 8px}
+  .sheet h3{font-size:14px;margin:14px 0 6px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+  .opt{display:flex;gap:6px;flex-wrap:wrap}
+  .opt button{padding:8px 12px;border-radius:20px;background:var(--panel2);border:1px solid var(--line);font-size:14px;font-weight:600}
+  .opt button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+  .li{display:flex;gap:10px;align-items:center;padding:10px 2px;border-bottom:1px solid var(--line);width:100%;text-align:left}
+  .li .d{margin-left:auto;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .li .c{width:12px;height:12px;border-radius:50%;flex:none}
+  .li small{display:block;color:var(--muted);font-size:12px}
+  .note{font-size:12.5px;color:var(--muted);margin-top:8px;line-height:1.45}
+  .stat{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .stat div{background:var(--panel2);border-radius:12px;padding:10px}
+  .stat b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
+  .stat span{font-size:12px;color:var(--muted)}
+  #toast{position:fixed;z-index:1300;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 130px);background:rgba(20,24,32,.92);color:#fff;padding:10px 16px;border-radius:14px;font-size:14px;max-width:88vw;text-align:center}
+  .me{width:26px;height:26px}
+  .me svg{width:100%;height:100%;filter:drop-shadow(0 2px 3px rgba(0,0,0,.4));transition:transform .3s}
+  .cam{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:14px;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+  .cam.new{box-shadow:0 0 0 3px #ffd60a,0 1px 4px rgba(0,0,0,.4)}
+  .cam.ap{opacity:.85;border-style:dashed}
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div id="top">
+  <div id="search"><span class="lupa">🔍</span><input id="q" type="search" placeholder="Куда едем? (адрес, село…)" autocomplete="off" enterkeyhint="search"><div id="sres" hidden></div></div>
+  <button class="rbtn" id="bMenu" aria-label="Меню">☰</button>
+</div>
+
+<div id="alert" hidden>
+  <div class="sign" id="aSign">60</div>
+  <div class="body"><div class="dist" id="aDist">—</div><div class="nm" id="aName"></div></div>
+</div>
+
+<div id="turn" hidden><div class="ar" id="tAr">⬆</div><div><div class="t1" id="tDist"></div><div class="t2" id="tText"></div></div><button class="x" id="tX" aria-label="Сбросить маршрут">✕</button></div>
+
+<div id="side">
+  <button class="rbtn" id="bFollow" aria-label="Где я">📍</button>
+  <button class="rbtn" id="bVoice" aria-label="Голос">🔊</button>
+  <button class="rbtn" id="bList" aria-label="Список камер">📋</button>
+  <button class="rbtn" id="bAdd" aria-label="Отметить камеру или пост">➕</button>
+</div>
+
+<div id="bottom">
+  <div id="speedo"><div class="v" id="spV">0</div><div class="u">км/ч</div></div>
+  <div id="panel">
+    <div class="row"><span>Ближайшая</span><b id="pNear">—</b></div>
+    <div class="row"><span id="pRouteL">Камер вокруг (5 км)</span><b id="pRoute">—</b></div>
+    <button id="go">Поехали! 🚗</button>
+  </div>
+</div>
+
+<div class="sheet" id="menu" hidden>
+  <h2>Меню <button data-close>✕</button></h2>
+  <h3>Быстрый маршрут</h3>
+  <div class="opt" id="quick"></div>
+  <h3>Голос</h3>
+  <div class="opt" id="voices"></div>
+  <div class="opt" style="margin-top:8px"><button id="vTest">▶ Проверить голос</button></div>
+  <h3>Показывать</h3>
+  <div class="opt" id="filters"></div>
+  <h3>Тема</h3>
+  <div class="opt" id="themes"></div>
+  <h3>Поездка</h3>
+  <div class="stat" id="stats"></div>
+  <div class="opt" style="margin-top:8px"><button id="stReset">Сбросить статистику</button></div>
+  <h3>О данных</h3>
+  <div class="note" id="about"></div>
+</div>
+
+<div class="sheet" id="list" hidden>
+  <h2>Камеры <button data-close>✕</button></h2>
+  <input id="lq" type="search" placeholder="Поиск по улице, селу…">
+  <div class="opt" id="lzone" style="margin-top:8px"></div>
+  <div id="litems"></div>
+</div>
+
+<div id="toast" hidden></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js" integrity="sha512-BwHfrr4c9kmRkLw6iXFdzcdWV/PGkVgiIyIWLLlTSXzWQzxuSg4DiQUCpauz/EWjgk5TYQqX/kvn9pG1NpYfqg==" crossorigin="anonymous"></script>
+<script>
+"use strict";
+const CAMS = /*CAMS*/[];
+const BUILT = "/*BUILT*/";
+const $ = s => document.querySelector(s);
+const LS = {get(k,d){try{const v=localStorage.getItem('cam_'+k);return v==null?d:JSON.parse(v)}catch(e){return d}}, set(k,v){try{localStorage.setItem('cam_'+k,JSON.stringify(v))}catch(e){}}};
+
+/* ---------- типы ---------- */
+const TYPES = {
+  cross:{t:'Перекрёсток',c:'#e5384f',i:'🚦'},
+  speed:{t:'Скорость',c:'#ff7a00',i:'📸'},
+  bridge:{t:'Путепровод',c:'#7b4ff0',i:'🌉'},
+  mobile:{t:'Передвижная',c:'#0a84ff',i:'🚐'},
+  osm:{t:'Из OpenStreetMap',c:'#5e6b7d',i:'📷'},
+  user:{t:'Моя метка',c:'#12a150',i:'⭐'},
+  post:{t:'Пост ДПС (моя метка)',c:'#111827',i:'👮'},
+};
+const ZONES = ['Бишкек','Чуй','Трасса','Иссык-Куль'];
+
+/* ---------- геометрия ---------- */
+const R = 6371000, rad = x => x*Math.PI/180, deg = x => x*180/Math.PI;
+function dist(a,b){const p1=rad(a[0]),p2=rad(b[0]),dp=p2-p1,dl=rad(b[1]-a[1]);const h=Math.sin(dp/2)**2+Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
+function bearing(a,b){const p1=rad(a[0]),p2=rad(b[0]),dl=rad(b[1]-a[1]);return (deg(Math.atan2(Math.sin(dl)*Math.cos(p2),Math.cos(p1)*Math.sin(p2)-Math.sin(p1)*Math.cos(p2)*Math.cos(dl)))+360)%360}
+const angDiff = (a,b) => Math.abs(((a-b+540)%360)-180);
+function fmtD(m){return m<1000?(Math.round(m/10)*10)+' м':(m<10000?(m/1000).toFixed(1).replace('.',','):Math.round(m/1000))+' км'}
+function sayD(m){if(m<1500){const r=m<1000?Math.round(m/50)*50:Math.round(m/100)*100;return r+' метров'}const h=Math.round(m/500)/2,k=Math.floor(h),half=h%1;const w=k%10===1&&k%100!==11?'километр':(k%10>=2&&k%10<=4&&(k%100<10||k%100>=20)?'километра':'километров');return half?(k===1?'полтора километра':k+' с половиной километра'):(k+' '+w)}
+
+/* ---------- карта ---------- */
+const map = L.map('map',{zoomControl:false,attributionControl:true}).setView([42.8746,74.6122],13);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+let follow = true;
+map.on('dragstart',()=>{follow=false;$('#bFollow').classList.remove('on')});
+
+/* ---------- все камеры ---------- */
+let userCams = LS.get('user',[]);
+let osmCams = LS.get('osm',[]);
+function allCams(){return CAMS.concat(osmCams,userCams)}
+let filters = LS.get('filters',{cross:1,speed:1,bridge:1,mobile:1,osm:1,user:1,post:1});
+const layer = L.layerGroup().addTo(map);
+function camIcon(c){const T=TYPES[c.type]||TYPES.speed;return L.divIcon({className:'',iconSize:[26,26],iconAnchor:[13,13],html:`<div class="cam${c.new?' new':''}${c.acc==='approx'?' ap':''}" style="background:${T.c}">${T.i}</div>`})}
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]))}
+function popHtml(c){
+  const T=TYPES[c.type]||TYPES.speed;
+  const acc={exact:'точное место',km:'по километражу трассы (±300 м)',approx:'примерное место (±1 км)'}[c.acc]||'';
+  let d=''; if(me) d=' · '+fmtD(dist(me,[c.lat,c.lon]))+' от вас';
+  return `<div class="pop"><span class="tag" style="background:${T.c}">${T.t}</span>${c.new?'<span class="tag" style="background:#d4a100">НОВАЯ '+c.year+'</span>':''}<br><b>${esc(c.name)}</b>
+  <div class="m">Лимит: <b>${c.limit||'—'}</b> км/ч${d}<br>${esc(c.fix||'')}<br>${acc?('Точность: '+acc+'<br>'):''}${c.note?esc(c.note)+'<br>':''}Источник: ${esc(c.src||'')}</div>
+  <div class="act"><button data-route="${c.lat},${c.lon}">Маршрут сюда</button>${(c.type==='user'||c.type==='post')?`<button class="g" data-del="${c.id}">Удалить</button>`:''}</div></div>`;
+}
+function draw(){
+  layer.clearLayers();
+  for(const c of allCams()){
+    if(!filters[c.type]) continue;
+    L.marker([c.lat,c.lon],{icon:camIcon(c),keyboard:false}).bindPopup(()=>popHtml(c)).addTo(layer);
+  }
+}
+draw();
+map.on('popupopen',e=>{
+  const el=e.popup.getElement(); if(!el) return;
+  el.querySelectorAll('[data-route]').forEach(b=>b.onclick=()=>{const [a,o]=b.dataset.route.split(',').map(Number);map.closePopup();routeTo([a,o],'камера')});
+  el.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{userCams=userCams.filter(x=>String(x.id)!==b.dataset.del);LS.set('user',userCams);map.closePopup();draw();toast('Метка удалена')});
+});
+
+/* ---------- голос ---------- */
+const VOICES = {
+  fun:{t:'😎 Смешной челик',rate:1.08,pitch:1.25},
+  calm:{t:'🙂 Спокойный',rate:1,pitch:1},
+  strict:{t:'👮 Строгий',rate:.95,pitch:.8},
+  beep:{t:'🔔 Только сигнал',rate:1,pitch:1},
+  off:{t:'🔇 Тихо',rate:1,pitch:1},
+};
+let voiceMode = LS.get('voice','fun');
+const pick = a => a[Math.floor(Math.random()*a.length)];
+const PHR = {
+  fun:{
+    far:[d=>`Братишка, через ${d} камера. Ограничение {L}. Не гони, шаурма подождёт.`,
+         d=>`Алё, гараж! Через ${d} фотограф стоит. Улыбаемся и едем {L}.`,
+         d=>`Внимание, через ${d} камера. Сбрось газ, а то письмо счастья прилетит быстрее, чем зарплата.`,
+         d=>`Через ${d} камера, лимит {L}. Не будь Шумахером, будь умахером.`,
+         d=>`Опа, через ${d} камера. Кошелёк говорит: пожалуйста, {L}.`],
+    near:[d=>`Камера через ${d}! Ну-ка, ножку с газа.`, d=>`Всё, ${d}, камера рядом. Делаем лицо порядочного водителя.`, d=>`${d} до камеры. Тише едешь — дальше штрафов нет.`],
+    over:[(v,l)=>`Э-э, гонщик! Ты едешь ${v}, а можно ${l}. Тормози, это не Формула один!`,(v,l)=>`Брат, ${v} при лимите ${l}. Штраф уже печатается, тормози!`,(v,l)=>`Ты чё, на взлёт идёшь? ${v}! Тут ${l}!`],
+    pass:['Проскочили! Красавчик, штраф мимо.','Камеру проехали. Можно выдохнуть.','Чисто проехали. Респект и уважуха.'],
+    passOver:['Ой-ой. Кажется, нас сфоткали. Ну, на память.','Проехали камеру быстро. Готовься к письму от ГУОБДД.'],
+    start:['Погнали! Я буду кричать про каждую камеру. Пристегнись, братан.','Поехали! Камеры я вижу, ты смотри на дорогу.'],
+    mobile:[d=>`Через ${d} тут часто ставят передвижную камеру. Глянь по сторонам.`],
+    post:[d=>`Через ${d} твоя метка: пост ДПС. Документы под рукой?`],
+    arrive:['Приехали! Ни одной камеры не испугались. Ну почти.','Финиш! Ты лучший водитель района.'],
+    reroute:['Свернули не туда? Ничего, перестраиваю маршрут.'],
+    clean:n=>`Поездка без единого превышения возле камер. Ты легенда!`,
+  },
+  calm:{
+    far:[d=>`Через ${d} камера. Ограничение {L}.`], near:[d=>`Камера через ${d}.`],
+    over:[(v,l)=>`Превышение. Скорость ${v}, ограничение ${l}.`], pass:['Камера пройдена.'], passOver:['Камера пройдена с превышением.'],
+    start:['Навигатор запущен. Буду предупреждать о камерах.'], mobile:[d=>`Через ${d} возможна передвижная камера.`], post:[d=>`Через ${d} отмеченный пост.`],
+    arrive:['Вы прибыли.'], reroute:['Маршрут перестроен.'], clean:n=>'Поездка без превышений.',
+  },
+  strict:{
+    far:[d=>`Внимание. Через ${d} комплекс фотовидеофиксации. Разрешённая скорость {L}.`], near:[d=>`Водитель! Камера через ${d}. Снизить скорость.`],
+    over:[(v,l)=>`Нарушение! ${v} при разрешённых ${l}. Немедленно снизить скорость!`], pass:['Комплекс пройден. Нарушений не выявлено.'], passOver:['Зафиксировано превышение. Ожидайте постановление.'],
+    start:['Режим контроля включён. Соблюдайте правила.'], mobile:[d=>`Через ${d} возможен передвижной комплекс.`], post:[d=>`Через ${d} пост. Приготовьте документы.`],
+    arrive:['Пункт назначения достигнут.'], reroute:['Отклонение от маршрута. Перестраиваю.'], clean:n=>'Нарушений за поездку не выявлено. Так держать.',
+  },
+};
+let ruVoice=null;
+function loadVoices(){const v=(speechSynthesis.getVoices&&speechSynthesis.getVoices())||[];const ru=v.filter(x=>/^ru/i.test(x.lang));ruVoice=ru.find(x=>/male|муж|yuri|dmitri|pavel|maxim/i.test(x.name))||ru.find(x=>/google/i.test(x.name))||ru[0]||null}
+if('speechSynthesis' in window){loadVoices();speechSynthesis.onvoiceschanged=loadVoices}
+let actx=null;
+function beep(n=2,f=880){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();let t=actx.currentTime;for(let i=0;i<n;i++){const o=actx.createOscillator(),g=actx.createGain();o.frequency.value=f;o.type='square';g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.25,t+.02);g.gain.exponentialRampToValueAtTime(.0001,t+.18);o.connect(g).connect(actx.destination);o.start(t);o.stop(t+.2);t+=.26}}catch(e){}}
+let lastSpeak=0;
+function say(text,prio){
+  if(voiceMode==='off') return;
+  if(voiceMode==='beep'){beep(prio?3:2,prio?1100:880);return}
+  if(!('speechSynthesis' in window)){beep();return}
+  if(prio) speechSynthesis.cancel(); else if(speechSynthesis.speaking && Date.now()-lastSpeak<6000) return;
+  const u=new SpeechSynthesisUtterance(text);const V=VOICES[voiceMode]||VOICES.calm;
+  u.lang='ru-RU';u.rate=V.rate;u.pitch=V.pitch;if(ruVoice)u.voice=ruVoice;
+  lastSpeak=Date.now();speechSynthesis.speak(u);
+}
+const P = () => PHR[voiceMode]||PHR.fun;
+
+/* ---------- GPS ---------- */
+let me=null, meAcc=0, speed=0, heading=null, lastFix=null, watchId=null, running=false, wakeLock=null;
+const meIcon=L.divIcon({className:'',iconSize:[26,26],iconAnchor:[13,13],html:'<div class="me"><svg viewBox="0 0 26 26"><circle cx="13" cy="13" r="12" fill="#2f6fed" stroke="#fff" stroke-width="2.5"/><path d="M13 5l6 14-6-3.5L7 19z" fill="#fff"/></svg></div>'});
+let meMarker=null, meCircle=null;
+let stats = LS.get('stats',{km:0,max:0,passed:0,over:0,trips:0,time:0});
+let trip = {km:0,max:0,passed:0,over:0,start:0};
+function onPos(p){
+  const c=p.coords, pt=[c.latitude,c.longitude], now=p.timestamp||Date.now();
+  let sp = (c.speed!=null && !isNaN(c.speed)) ? c.speed*3.6 : null;
+  if(lastFix){
+    const d=dist(lastFix.pt,pt), dt=(now-lastFix.t)/1000;
+    if(sp==null && dt>0) sp = d/dt*3.6;
+    if(d>3 && c.accuracy<60){ if(running){trip.km+=d/1000;stats.km+=d/1000} heading = (c.heading!=null&&!isNaN(c.heading)&&sp>5)?c.heading:bearing(lastFix.pt,pt) }
+  }
+  speed = Math.max(0, sp||0); if(speed>250) speed=0;
+  if(running){trip.max=Math.max(trip.max,speed);stats.max=Math.max(stats.max,speed)}
+  lastFix={pt,t:now}; me=pt; meAcc=c.accuracy||0;
+  if(!meMarker){meMarker=L.marker(pt,{icon:meIcon,zIndexOffset:1000,interactive:false}).addTo(map);meCircle=L.circle(pt,{radius:meAcc,weight:1,color:'#2f6fed',fillOpacity:.08,interactive:false}).addTo(map);map.setView(pt,15)}
+  meMarker.setLatLng(pt);meCircle.setLatLng(pt).setRadius(meAcc);
+  const svg=meMarker.getElement()&&meMarker.getElement().querySelector('svg'); if(svg&&heading!=null) svg.style.transform=`rotate(${heading}deg)`;
+  if(follow) map.panTo(pt,{animate:true});
+  tick();
+}
+function onErr(e){ if(e.code===1){toast('Разреши доступ к геолокации в браузере, иначе я слепой 🙈');return} if(!lastFix||Date.now()-lastFix.t>15000) toast('GPS пока не ловит… выйди на открытое место 🛰') }
+function startGps(){if(!navigator.geolocation){toast('Этот браузер не умеет GPS');return}if(watchId==null)watchId=navigator.geolocation.watchPosition(onPos,onErr,{enableHighAccuracy:true,maximumAge:1000,timeout:20000})}
+startGps();
+
+/* ---------- логика предупреждений ---------- */
+const warned = new Map(); // id -> {stage, over}
+let current=null;
+function camRadius(c){const hw=c.zone!=='Бишкек';return {far:hw?(speed>70?1200:800):(speed>50?500:350), near:hw?400:180, pass:c.acc==='approx'?150:45}}
+function camsAhead(){
+  if(!me) return [];
+  const res=[];
+  for(const c of allCams()){
+    if(!filters[c.type]) continue;
+    const d=dist(me,[c.lat,c.lon]); if(d>3000) continue;
+    let ahead=true;
+    if(heading!=null && speed>8 && d>60){ ahead = angDiff(bearing(me,[c.lat,c.lon]),heading) < (d<300?70:45) }
+    res.push({c,d,ahead});
+  }
+  res.sort((a,b)=>a.d-b.d); return res;
+}
+function tick(){
+  const list=camsAhead();
+  const near = list.find(x=>x.ahead) || null;
+  // табло скорости
+  const lim = near && near.d<camRadius(near.c).far ? (near.c.limit||60) : null;
+  $('#spV').textContent=Math.round(speed);
+  const over = lim && speed>lim+5;
+  $('#speedo').classList.toggle('over',!!over);
+  // ближайшая
+  const nearest=list[0];
+  $('#pNear').textContent = nearest? fmtD(nearest.d) : (me?'> 3 км':'—');
+  if(!route){ let n=0; if(me) for(const c of allCams()) if(dist(me,[c.lat,c.lon])<5000) n++; $('#pRoute').textContent = me?n:'—' }
+  // карточка
+  const A=$('#alert');
+  if(near && near.d < camRadius(near.c).far*1.15){
+    A.hidden=false; const r=camRadius(near.c);
+    A.className = over?'danger':(near.d<r.near?'warn':'');
+    $('#aSign').textContent = near.c.limit||'!';
+    $('#aDist').innerHTML = fmtD(near.d).replace(/ (м|км)$/,' <small>$1</small>');
+    $('#aName').textContent = (TYPES[near.c.type]||{}).i+' '+near.c.name;
+  } else A.hidden=true;
+  if(!running) return;
+  // голос
+  for(const x of list){
+    const c=x.c, key=c.id+'|'+c.type, r=camRadius(c), w=warned.get(key)||{stage:0,over:false,min:1e9};
+    w.min=Math.min(w.min,x.d);
+    if(x.ahead && x.d<r.far && w.stage<1){w.stage=1;const L=c.limit||60;
+      const ph = c.type==='mobile'?P().mobile: c.type==='post'?P().post: P().far;
+      say(pick(ph)(sayD(x.d)).replace('{L}',L)); }
+    else if(x.ahead && x.d<r.near && w.stage<2){w.stage=2; say(pick(P().near)(sayD(x.d)), false)}
+    if(x.d<r.near && speed>(c.limit||60)+5 && !w.over && w.stage>=1 && c.type!=='post'){w.over=true; say(pick(P().over)(Math.round(speed),c.limit||60), true); beep(2,1200)}
+    if(w.stage>=2 && x.d>w.min+40 && x.d<r.near && !w.passed){w.passed=true; trip.passed++;stats.passed++;
+      if(speed>(c.limit||60)+10 && c.type!=='mobile' && c.type!=='post'){trip.over++;stats.over++; say(pick(P().passOver))} else say(pick(P().pass))}
+    warned.set(key,w);
+  }
+  for(const [k,w] of warned){ const id=k.split('|')[0]; const c=allCams().find(z=>String(z.id)===id); if(!c||!me||dist(me,[c.lat,c.lon])>3500) warned.delete(k) }
+  if(route) routeTick();
+  LS.set('stats',stats);
+}
+
+/* ---------- поехали ---------- */
+async function wake(){try{if('wakeLock' in navigator) wakeLock=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(running&&document.visibilityState==='visible')wake()});
+$('#go').onclick=()=>{
+  running=!running;
+  $('#go').textContent = running?'Стоп ✋':'Поехали! 🚗'; $('#go').classList.toggle('stop',running);
+  if(running){ startGps(); wake(); trip={km:0,max:0,passed:0,over:0,start:Date.now()}; stats.trips++; say(pick(P().start),true); follow=true; $('#bFollow').classList.add('on'); if(me) map.setView(me,16) }
+  else { if(wakeLock){try{wakeLock.release()}catch(e){}wakeLock=null}
+    stats.time += (Date.now()-trip.start)/1000;
+    if(trip.passed>0 && trip.over===0) say(P().clean(trip.passed),true);
+    toast(`Поездка: ${trip.km.toFixed(1)} км, макс. ${Math.round(trip.max)} км/ч, камер ${trip.passed}, превышений ${trip.over}`);
+    LS.set('stats',stats) }
+};
+$('#bFollow').onclick=()=>{follow=true;$('#bFollow').classList.add('on');if(me)map.setView(me,Math.max(map.getZoom(),15));else toast('Ищу тебя по GPS…')};
+$('#bFollow').classList.add('on');
+
+/* ---------- маршрут (OSRM) ---------- */
+let route=null, routeLine=null, destMarker=null, offCount=0;
+const ARROW={left:'⬅',right:'➡','slight left':'↖','slight right':'↗','sharp left':'↙','sharp right':'↘',straight:'⬆',uturn:'↩'};
+function stepText(s){
+  const m=s.maneuver, mod=m.modifier||'', nm=(s.name||'').replace(/^улица /,'улицу ').replace(/^трасса /,'трассу ').replace(/^дорога /,'дорогу ').replace(/^площадь /,'площадь ').replace(/^набережная /,'набережную '), name=nm?(' на '+nm):'';
+  const dir={left:'налево','right':'направо','slight left':'левее','slight right':'правее','sharp left':'резко налево','sharp right':'резко направо',straight:'прямо',uturn:'разворот'}[mod]||'';
+  switch(m.type){
+    case 'depart': return 'Поехали'+name;
+    case 'arrive': return 'Приехали';
+    case 'roundabout': case 'rotary': return `На кольце ${m.exit?m.exit+'-й':'нужный'} съезд`+name;
+    case 'merge': return 'Перестройся '+dir+name;
+    case 'fork': return 'На развилке '+(dir||'держись')+name;
+    case 'on ramp': return 'Заезжай '+dir+name;
+    case 'off ramp': return 'Съезд '+dir+name;
+    case 'end of road': return 'В конце дороги '+dir+name;
+    case 'continue': case 'new name': return mod==='straight'||!dir?'Прямо'+name:'Держись '+dir+name;
+    default: return (mod==='uturn'?'Разворот':(dir?(dir==='прямо'?'Прямо':'Поверни '+dir):'Дальше'))+name;
+  }
+}
+async function routeTo(dest,label,via){
+  if(!me){toast('Сначала дождись GPS — где ты сейчас?');return}
+  toast('Строю маршрут…');
+  try{
+    const pts=[me].concat(via?[via]:[],[dest]).map(p=>p[1]+','+p[0]).join(';');
+    const url=`https://router.project-osrm.org/route/v1/driving/${pts}?overview=full&geometries=geojson&steps=true&alternatives=false`;
+    const r=await fetch(url); const j=await r.json(); if(!j.routes||!j.routes[0]) throw new Error('нет маршрута');
+    const rt=j.routes[0], line=rt.geometry.coordinates.map(p=>[p[1],p[0]]);
+    const steps=[]; rt.legs.forEach((lg,li)=>lg.steps.forEach(s=>{ if((s.maneuver.type==='arrive'&&li<rt.legs.length-1)||(s.maneuver.type==='depart'&&li>0)) return; steps.push({loc:[s.maneuver.location[1],s.maneuver.location[0]],text:stepText(s),mod:s.maneuver.modifier||'straight',type:s.maneuver.type,said:0})}));
+    // камеры по маршруту
+    const cum=[0]; for(let i=1;i<line.length;i++) cum.push(cum[i-1]+dist(line[i-1],line[i]));
+    const onRoute=[]; for(const c of allCams()){ let best=1e9,bi=0; for(let i=0;i<line.length;i+=2){const d=dist(line[i],[c.lat,c.lon]); if(d<best){best=d;bi=i}} if(best<(c.acc==='approx'?400:120)) onRoute.push({c,at:cum[bi]}) }
+    onRoute.sort((a,b)=>a.at-b.at);
+    if(routeLine) map.removeLayer(routeLine); if(destMarker) map.removeLayer(destMarker);
+    routeLine=L.polyline(line,{color:'#2f6fed',weight:7,opacity:.8}).addTo(map);
+    destMarker=L.marker(dest,{icon:L.divIcon({className:'',iconSize:[30,30],iconAnchor:[15,28],html:'<div style="font-size:28px">🏁</div>'})}).addTo(map);
+    route={line,cum,steps,onRoute,dest,label,via,total:rt.distance,dur:rt.duration};
+    map.fitBounds(routeLine.getBounds(),{padding:[40,40]}); follow=false;
+    $('#pRouteL').textContent='Камер на маршруте'; $('#pRoute').textContent=onRoute.length;
+    $('#turn').hidden=false; routeTick();
+    say(`Маршрут ${label?('до '+label+' '):''}${sayD(rt.distance)}, примерно ${Math.round(rt.duration/60)} минут. Камер по пути: ${onRoute.length}.`,true);
+    toast(running?`Маршрут готов: ${fmtD(rt.distance)}, камер по пути ${onRoute.length}`:'Маршрут готов. Жми «Поехали!», чтобы я говорил');
+  }catch(e){toast('Маршрут не построился: '+e.message)}
+}
+function routeTick(){
+  if(!route||!me) return;
+  // ближайшая точка маршрута
+  let best=1e9,bi=0; for(let i=0;i<route.line.length;i++){const d=dist(me,route.line[i]); if(d<best){best=d;bi=i}}
+  const done=route.cum[bi], left=route.total-done;
+  if(best>120 && speed>5){ if(++offCount>4){offCount=0; say(pick(P().reroute)); const v=route.via&&dist(me,route.via)>2000&&route.cum[bi]<route.total/2?route.via:null; routeTo(route.dest,route.label,v); return} } else offCount=0;
+  const camsLeft=route.onRoute.filter(x=>x.at>done-30).length;
+  $('#pRoute').textContent = camsLeft+' · '+fmtD(left);
+  // следующий манёвр
+  let st=null; for(const s of route.steps){ if(s.type==='depart') continue; const d=dist(me,s.loc); const si=route.line.findIndex(p=>dist(p,s.loc)<15); const sAt = si>=0?route.cum[si]:null; if(sAt!=null && sAt<done-10) continue; st={s,d}; break }
+  if(!st){ $('#turn').hidden=true; return }
+  $('#turn').hidden=false; $('#tAr').textContent = st.s.type==='arrive'?'🏁':(st.s.type==='roundabout'||st.s.type==='rotary'?'⟳':(ARROW[st.s.mod]||'⬆'));
+  $('#tDist').textContent=fmtD(st.d); $('#tText').textContent=st.s.text;
+  if(running){
+    if(st.s.type==='arrive'){ if(st.d<40 && st.s.said<3){st.s.said=3; say(pick(P().arrive),true); clearRoute()} return }
+    if(st.d<700 && st.d>350 && st.s.said<1 && speed>50){st.s.said=1; say(`Через ${sayD(st.d)} ${st.s.text.toLowerCase()}`)}
+    else if(st.d<220 && st.s.said<2){st.s.said=2; say(`Через ${sayD(st.d)} ${st.s.text.toLowerCase()}`,true)}
+  }
+}
+function clearRoute(){ route=null; if(routeLine) map.removeLayer(routeLine); if(destMarker) map.removeLayer(destMarker); routeLine=destMarker=null; $('#turn').hidden=true; $('#pRouteL').textContent='Камер вокруг (5 км)'; tick() }
+$('#tX').onclick=clearRoute;
+map.on('contextmenu',e=>{ const p=[e.latlng.lat,e.latlng.lng]; L.popup().setLatLng(e.latlng).setContent(`<div class="pop"><b>Эта точка</b><div class="act"><button data-route="${p[0]},${p[1]}">Маршрут сюда</button></div><div class="act"><button class="g" data-mk="user">⭐ Камера</button><button class="g" data-mk="post">👮 Пост</button></div></div>`).openOn(map);
+  setTimeout(()=>{document.querySelectorAll('[data-mk]').forEach(b=>b.onclick=()=>{addUser(p,b.dataset.mk);map.closePopup()})},0) });
+
+/* ---------- поиск ---------- */
+let sT=null;
+$('#q').addEventListener('input',()=>{clearTimeout(sT);const q=$('#q').value.trim();if(q.length<3){$('#sres').hidden=true;return}sT=setTimeout(()=>doSearch(q),450)});
+$('#q').addEventListener('keydown',e=>{if(e.key==='Enter'){clearTimeout(sT);doSearch($('#q').value.trim())}});
+async function doSearch(q){
+  const loc = CAMS.filter(c=>c.name.toLowerCase().includes(q.toLowerCase())).slice(0,4).map(c=>({n:c.name,d:'камера · '+c.zone,p:[c.lat,c.lon]}));
+  let geo=[];
+  try{ const r=await fetch('https://nominatim.openstreetmap.org/search?format=json&accept-language=ru&countrycodes=kg&limit=6&q='+encodeURIComponent(q)); const j=await r.json(); geo=j.map(x=>({n:x.display_name.split(',').slice(0,2).join(','),d:x.display_name.split(',').slice(2,5).join(','),p:[+x.lat,+x.lon]})) }catch(e){}
+  const all=loc.concat(geo); const box=$('#sres'); box.innerHTML='';
+  if(!all.length){box.innerHTML='<button>Ничего не нашёл 🤷</button>';box.hidden=false;return}
+  for(const x of all){const b=document.createElement('button');b.innerHTML=esc(x.n)+'<small>'+esc(x.d)+'</small>';b.onclick=()=>{box.hidden=true;$('#q').value=x.n;$('#q').blur();routeTo(x.p,x.n.split(',')[0])};box.appendChild(b)}
+  box.hidden=false;
+}
+document.addEventListener('click',e=>{if(!e.target.closest('#search'))$('#sres').hidden=true});
+
+/* ---------- свои метки ---------- */
+function addUser(p,type){ const id='u'+Date.now(); userCams.push({id,name:type==='post'?'Пост ДПС (моя метка)':'Моя камера',lat:p[0],lon:p[1],type,limit:60,fix:'отмечено мной '+new Date().toLocaleDateString('ru-RU'),src:'моя метка (хранится в этом телефоне)',zone:'Бишкек',acc:'exact',year:new Date().getFullYear()}); LS.set('user',userCams); draw(); toast(type==='post'?'Пост отмечен 👮 — предупрежу в следующий раз':'Камера добавлена ⭐') }
+$('#bAdd').onclick=()=>{ if(!me){toast('Нет GPS. Можно долго нажать на карту, чтобы отметить точку');return} openSheet(null); const p=me;
+  const pop=L.popup().setLatLng(p).setContent('<div class="pop"><b>Отметить здесь?</b><div class="m">Увидел камеру или пост — отметь, я запомню.</div><div class="act"><button data-mk="user">⭐ Камера</button><button data-mk="post">👮 Пост ДПС</button></div></div>').openOn(map);
+  setTimeout(()=>{document.querySelectorAll('[data-mk]').forEach(b=>b.onclick=()=>{addUser(p,b.dataset.mk);map.closePopup()})},0) };
+
+/* ---------- OSM камеры (живьём, из браузера) ---------- */
+async function loadOsm(force){
+  const last=LS.get('osmT',0); if(!force && Date.now()-last<3*86400e3 && osmCams.length) return;
+  const q='[out:json][timeout:60];(node["highway"="speed_camera"](41.9,74.2,43.1,78.9);node["enforcement"="maxspeed"](41.9,74.2,43.1,78.9);node["man_made"="surveillance"]["surveillance:type"="ALPR"](41.9,74.2,43.1,78.9););out body;';
+  for(const host of ['https://overpass-api.de','https://overpass.kumi.systems']){
+    try{ const r=await fetch(host+'/api/interpreter',{method:'POST',body:'data='+encodeURIComponent(q),headers:{'Content-Type':'application/x-www-form-urlencoded'}}); if(!r.ok) continue; const j=await r.json();
+      const got=[]; for(const e of j.elements||[]){ if(e.lat==null) continue; if(CAMS.some(c=>dist([c.lat,c.lon],[e.lat,e.lon])<80)) continue; const t=e.tags||{}; const lim=parseInt(t.maxspeed)||60;
+        got.push({id:'o'+e.id,name:t.name||t.description||'Камера из OpenStreetMap',lat:e.lat,lon:e.lon,type:'osm',limit:lim,fix:'превышение скорости (по данным OSM)',src:'OpenStreetMap, загружено '+new Date().toLocaleDateString('ru-RU'),zone:(e.lat>42.78&&e.lat<42.96&&e.lon>74.45&&e.lon<74.75)?'Бишкек':'Трасса',acc:'exact',year:new Date().getFullYear()}) }
+      osmCams=got; LS.set('osm',got); LS.set('osmT',Date.now()); draw(); if(got.length) toast('Из OpenStreetMap добавлено камер: '+got.length); return }catch(e){}
+  }
+}
+setTimeout(()=>loadOsm(false),4000);
+
+/* ---------- листы ---------- */
+function openSheet(id){document.querySelectorAll('.sheet').forEach(s=>s.hidden=s.id!==id)}
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>openSheet(null));
+$('#bMenu').onclick=()=>{renderMenu();openSheet('menu')};
+$('#bList').onclick=()=>{renderList();openSheet('list')};
+$('#bVoice').onclick=()=>{const order=['fun','calm','strict','beep','off'];voiceMode=order[(order.indexOf(voiceMode)+1)%order.length];LS.set('voice',voiceMode);setVoiceBtn();toast('Голос: '+VOICES[voiceMode].t);if(voiceMode!=='off')say(voiceMode==='fun'?'Йоу! Я на связи.':'Голос включён.',true)};
+function setVoiceBtn(){$('#bVoice').textContent=voiceMode==='off'?'🔇':(voiceMode==='beep'?'🔔':'🔊');$('#bVoice').classList.toggle('on',voiceMode==='fun')}
+setVoiceBtn();
+const QUICK=[['Каракол (север, через Чолпон-Ату)',[42.4907,78.3936],[42.65,77.08]],['Каракол (юг, через Боконбаево)',[42.4907,78.3936],[42.12,76.99]],['Чолпон-Ата',[42.6496,77.0826]],['Балыкчы',[42.4600,76.1870]],['Токмок',[42.8389,75.2915]],['Центр Бишкека',[42.8746,74.6122]]];
+async function routeVia(dest,via,label){
+  if(!me){toast('Сначала дождись GPS');return}
+  routeTo(dest,label,via);
+}
+function renderMenu(){
+  const q=$('#quick');q.innerHTML='';for(const [n,p,via] of QUICK){const b=document.createElement('button');b.textContent=n;b.onclick=()=>{openSheet(null);routeVia(p,via,n.split(' (')[0])};q.appendChild(b)}
+  const v=$('#voices');v.innerHTML='';for(const k in VOICES){const b=document.createElement('button');b.textContent=VOICES[k].t;b.className=k===voiceMode?'on':'';b.onclick=()=>{voiceMode=k;LS.set('voice',k);setVoiceBtn();renderMenu()};v.appendChild(b)}
+  const f=$('#filters');f.innerHTML='';for(const k in TYPES){const n=allCams().filter(c=>c.type===k).length;const b=document.createElement('button');b.textContent=TYPES[k].i+' '+TYPES[k].t+' · '+n;b.className=filters[k]?'on':'';b.onclick=()=>{filters[k]=filters[k]?0:1;LS.set('filters',filters);draw();renderMenu()};f.appendChild(b)}
+  const t=$('#themes');t.innerHTML='';for(const [k,n] of [['auto','🌗 Авто'],['light','☀️ Светлая'],['dark','🌙 Тёмная']]){const b=document.createElement('button');b.textContent=n;b.className=(LS.get('theme','auto')===k)?'on':'';b.onclick=()=>{LS.set('theme',k);applyTheme();renderMenu()};t.appendChild(b)}
+  const s=$('#stats');const h=Math.round(stats.time/60);
+  s.innerHTML=`<div><b>${stats.km.toFixed(1)}</b><span>км проехано</span></div><div><b>${Math.round(stats.max)}</b><span>макс. км/ч</span></div><div><b>${stats.passed}</b><span>камер пройдено</span></div><div><b>${stats.over}</b><span>«сфоткали» (превышение)</span></div><div><b>${stats.trips}</b><span>поездок</span></div><div><b>${(Math.max(0,stats.passed-stats.over)*1000).toLocaleString('ru-RU')}</b><span>сом сэкономлено* 😎</span></div>`;
+  const cnt=z=>CAMS.filter(c=>c.zone===z).length, nw=CAMS.filter(c=>c.new).length;
+  $('#about').innerHTML=`В базе <b>${CAMS.length}</b> камер: Бишкек — ${cnt('Бишкек')}, Чуйская обл. — ${cnt('Чуй')}, трасса Бишкек — Балыкчы — ${cnt('Трасса')}, Иссык-Куль до Каракола (оба берега) — ${cnt('Иссык-Куль')}. Новых (2026) — ${nw}, они с жёлтой обводкой.<br><br>
+  Откуда: списки и карты «Безопасного города» 1-го и 2-го этапа (Sputnik, 24.kg, for.kg, Кабар, 2018–2020), новые камеры сентября и 11 декабря 2026 («Безопасная страна»), места передвижных камер от ГУОБДД. Плюс живые камеры из OpenStreetMap, если они там есть. Данные собраны ${BUILT}.<br><br>
+  ⚠️ Часть старых камер могла переехать или не работать, а «Автоураган» МВД ставит на трассе Бишкек — Балыкчы — Каракол без опубликованных адресов, плюс 43 передвижных комплекса. Пунктирные значки — примерное место. Следи за знаками и едь по правилам — приложение помогает, но не отвечает за штрафы.<br>* «сэкономлено» — шутка: 1000 сом за каждую камеру без превышения.`;
+}
+$('#vTest').onclick=()=>{const L=60;say(pick(P().far)(sayD(500)).replace('{L}',L),true)};
+$('#stReset').onclick=()=>{stats={km:0,max:0,passed:0,over:0,trips:0,time:0};LS.set('stats',stats);renderMenu()};
+let lzone=null;
+function renderList(){
+  const z=$('#lzone');z.innerHTML='';for(const k of [null,...ZONES]){const b=document.createElement('button');b.textContent=k||'Все';b.className=lzone===k?'on':'';b.onclick=()=>{lzone=k;renderList()};z.appendChild(b)}
+  const q=$('#lq').value.trim().toLowerCase();
+  let arr=allCams().filter(c=>(!lzone||c.zone===lzone)&&(!q||c.name.toLowerCase().includes(q)));
+  arr=arr.map(c=>({c,d:me?dist(me,[c.lat,c.lon]):null})).sort((a,b)=>a.d!=null?a.d-b.d:a.c.name.localeCompare(b.c.name,'ru'));
+  const box=$('#litems');box.innerHTML='';
+  for(const {c,d} of arr.slice(0,300)){const T=TYPES[c.type]||TYPES.speed;const b=document.createElement('button');b.className='li';
+    b.innerHTML=`<span class="c" style="background:${T.c}"></span><span>${esc(c.name)}${c.new?' 🆕':''}<small>${T.t} · ${c.limit||'—'} км/ч · ${esc(c.zone)}</small></span><span class="d">${d!=null?fmtD(d):''}</span>`;
+    b.onclick=()=>{openSheet(null);follow=false;map.setView([c.lat,c.lon],16);setTimeout(()=>{layer.eachLayer(m=>{const ll=m.getLatLng();if(Math.abs(ll.lat-c.lat)<1e-7&&Math.abs(ll.lng-c.lon)<1e-7)m.openPopup()})},300)};box.appendChild(b)}
+}
+$('#lq').addEventListener('input',renderList);
+
+/* ---------- тема ---------- */
+function applyTheme(){const t=LS.get('theme','auto');const h=new Date().getHours();document.body.classList.toggle('dark',t==='dark'||(t==='auto'&&(h>=19||h<7)))}
+applyTheme(); setInterval(applyTheme,600000);
+
+/* ---------- тост ---------- */
+let tT=null; function toast(s){const t=$('#toast');t.textContent=s;t.hidden=false;clearTimeout(tT);tT=setTimeout(()=>t.hidden=true,3800)}
+setInterval(()=>{ if(lastFix && Date.now()-lastFix.t>8000){speed=0;tick()} },4000);
+</script>
+</body>
+</html>
