@@ -4842,7 +4842,7 @@
   }
   function renderRentGps(opt){
     var b=document.getElementById('rent-gps'); if(!b) return;
-    var note='<div class="card" style="margin-bottom:14px"><a class="btn" href="gps.html" target="_blank" rel="noopener" style="display:inline-block;text-decoration:none">🛰 Открыть GPS-пульт</a> <span style="color:var(--muted);font-size:13px;margin-left:8px">карта, живые позиции, история и маршрут в отдельной вкладке</span></div>'+
+    var note='<div class="card" style="margin-bottom:14px"><a class="btn" href="gps.html" target="_blank" rel="noopener" style="display:inline-block;text-decoration:none">🛰 Открыть GPS-пульт</a> <a class="btn" href="kamery.html" target="_blank" rel="noopener" style="display:inline-block;text-decoration:none;margin-left:6px">📸 Навигатор камер</a> <span style="color:var(--muted);font-size:13px;margin-left:8px">GPS-пульт: карта, живые позиции, история и маршрут. Навигатор камер: камеры Бишкека и трассы на Каракол с голосом</span></div>'+
       '<div class="note" style="margin-bottom:14px">🛰 <b>GPS · Пробег</b> — сколько километров прошла каждая машина за выбранный период, по данным трекеров. Ниже — когда меняли масло и сколько проехали с тех пор.</div>';
     if(opt&&opt.calc){
       b.innerHTML=note+_trkPerBtns()+'<div class="card"><span style="color:var(--muted)">⏳ Считаю пробег по трекерам — это занимает до минуты…</span></div>';
