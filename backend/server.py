@@ -786,6 +786,12 @@ def _rent_build_bust(company=None):
     for k in [k for k in _RENT_BUILD_CACHE if k.startswith(pref)]:
         _RENT_BUILD_CACHE.pop(k, None)
 
+# Тип записи «Сдано»: "" — сдано руководителю (по умолчанию), "salary" — зарплата.
+# Записи-зарплаты лежат в том же списке handed, но считаются в «Зарплату», а не в «Сдано».
+def _handed_kind(v):
+    s = str(v or "").strip().lower()
+    return "salary" if (s == "salary" or s.startswith("зарп") or s in ("зп", "з/п")) else ""
+
 def rent_build(period=None, company=None):
     """Грузит документ из базы, считает производные поля (дни/сумма/долг) и сводку
     за выбранный период (period='YYYY-MM' или None/'ИТОГО'). Списки — новые сверху."""
@@ -920,8 +926,10 @@ def rent_build(period=None, company=None):
         x["_days_in"] = int(r.get("_days") or 0)
         frent.append(x)
     fexp = [e for e in exps if inper(e.get("date"))]
-    fhanded = [h for h in handed if inper(h.get("date"))]
-    fsalary = [s for s in salary if inper(s.get("date"))]
+    fhanded_all = [h for h in handed if inper(h.get("date"))]
+    fhanded = [h for h in fhanded_all if _handed_kind(h.get("kind")) != "salary"]
+    fsalary = [s for s in salary if inper(s.get("date"))] + \
+              [h for h in fhanded_all if _handed_kind(h.get("kind")) == "salary"]
     funder = [u for u in under if inper(u.get("date"))]
     # суммы за выбранный период (аренда целиком по дате записи)
     revenue = sum(r["_got"] * r["_k"] for r in frent)
@@ -1108,7 +1116,8 @@ def rent_build(period=None, company=None):
                 "by": e.get("by", ""), "edit_by": e.get("edit_by", ""), "sum_raw": _rnum(e.get("sum"))}
     def fh(h):
         return {"id": h.get("id", ""), "date": h.get("date", ""), "sum": _rmoney(_rnum(h.get("sum"))),
-                "comment": h.get("comment", ""), "by": h.get("by", ""), "sum_raw": _rnum(h.get("sum"))}
+                "comment": h.get("comment", ""), "by": h.get("by", ""), "sum_raw": _rnum(h.get("sum")),
+                "kind": _handed_kind(h.get("kind"))}
     result = {"data": {"cars": cars, "rentals": [fr(r) for r in rentals], "expenses": [fe(e) for e in exps],
                      "handed": [fh(h) for h in handed], "salary": [fh(s) for s in salary],
                      "undercollect": [fh(u) for u in under], "months": months_list,
@@ -1279,9 +1288,10 @@ def rent_apply(action, p, company=None, user=None):
         d["expenses"] = keep(d["expenses"], p.get("id"))
     elif action == "add_handed":
         _nh = stamp_new({"id": _rent_newid(d, "HD"), "ts": now_ms,
-            "date": p.get("date", ""), "sum": p.get("sum", ""), "comment": p.get("comment", "")})
+            "date": p.get("date", ""), "sum": p.get("sum", ""), "comment": p.get("comment", ""),
+            "kind": _handed_kind(p.get("kind"))})
         d["handed"].append(_nh)
-        _rent_log_add(d, "сдано", _nh, ("date", "sum", "comment"), (_nh.get("comment") or ""), who, now_ms)
+        _rent_log_add(d, "сдано", _nh, ("date", "sum", "comment", "kind"), (_nh.get("comment") or ""), who, now_ms)
     elif action == "edit_handed":
         h = find(d["handed"], p.get("id"))
         if h:
@@ -1289,9 +1299,11 @@ def rent_apply(action, p, company=None, user=None):
             for f in ("date", "sum", "comment"):
                 if f in p:
                     h[f] = p[f]
+            if "kind" in p:
+                h["kind"] = _handed_kind(p.get("kind"))
             stamp_edit(h)
             _rent_log(d, "edit", "сдано", h.get("id"), (h.get("comment") or ""),
-                      _rent_diff(_before, h, ("date", "sum", "comment")), who, now_ms)
+                      _rent_diff(_before, h, ("date", "sum", "comment", "kind")), who, now_ms)
     elif action == "del_handed":
         _dh = find(d["handed"], p.get("id"))
         if _dh:
@@ -1398,6 +1410,10 @@ def rent_import(d, p, company, who, now_ms):
             rec = {f: ("" if raw.get(f) is None else str(raw.get(f)).strip()) for f in fields}
             if not any(rec.values()):
                 continue
+            # Тип «Сдано» (руководителю / зарплата) — только если столбец есть в файле,
+            # иначе старый файл без «Типа» при обновлении по id не стирает пометку «Зарплата».
+            if sec == "handed" and "kind" in raw:
+                rec["kind"] = _handed_kind(raw.get("kind"))
             rec["id"] = (str(raw.get("id")).strip() if raw.get("id") else "") or _rent_newid(d, prefix)
             rec["ts"] = raw.get("ts") or now_ms
             rec["by"] = who

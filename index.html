@@ -14,7 +14,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700;800&family=Unbounded:wght@500;600;700&display=swap" rel="stylesheet">
 <style>
   /* ============================================================
-     ШТУРВАЛ v6.1.3 — оформление
+     ШТУРВАЛ v6.1.4 — оформление
      Плавающий док слева, вкладки-таблетки, главный экран-мозаика, цвет раздела.
      ============================================================ */
   :root{
@@ -593,7 +593,7 @@
     <div class="side-cap" id="side-cap"></div>
     <nav class="nav" id="submenu"></nav>
     <div class="side-foot">
-      <span class="ver">Штурвал v6.1.3</span><br>Кабинет открывается и работает быстрее: страница приходит сжатой и при повторном открытии не скачивается заново, «Главная», дашборд, расходы, поставщики и реклама грузятся в 2–3 раза быстрее, в свёрнутой вкладке автообновления не работают зря.<br><br>Сервер переехал на постоянный адрес shturval.retailos.kg.<br><br>Широкий монитор: кнопка «Изменить разрешение» в шапке (видна на экранах от 1920 точек) разворачивает кабинет на весь экран — панели рядом, больше карточек в ряд. Выбор запоминается на этом компьютере, на остальных вид прежний.<br><br>Поставщики: видна вся история операций, даты в виде день.месяц.год. Финансы: вернулись расходы за июнь–июль 2026 (раньше сервер брал только 1000 последних расходов).<br><br>Исправлен «Отчёт по продажам»: возвраты больше не прибавляются к прибыли и к «продано»; при неполных данных 1С отчёт предупреждает.<br><br>Новый интерфейс: «Главная» со всеми делами на одном экране, разделы в панели слева (на телефоне — внизу), у каждого раздела свой цвет, поиск и команды по ⌘K.<br><br><span onclick="hardReload()" style="cursor:pointer;color:var(--accent);font-weight:700">🔄 Обновить приложение</span>
+      <span class="ver">Штурвал v6.1.4</span><br>Авто Рент → «Сдано»: у каждой записи есть тип — «Сдано руководителю» (по умолчанию) или «Зарплата». Зарплата больше не смешивается со сданными деньгами: она считается в карточке «Зарплата» на дашборде. Старые записи «зп/зарплата» перенесены.<br><br>Кабинет открывается и работает быстрее: страница приходит сжатой и при повторном открытии не скачивается заново, «Главная», дашборд, расходы, поставщики и реклама грузятся в 2–3 раза быстрее, в свёрнутой вкладке автообновления не работают зря.<br><br>Сервер переехал на постоянный адрес shturval.retailos.kg.<br><br>Широкий монитор: кнопка «Изменить разрешение» в шапке (видна на экранах от 1920 точек) разворачивает кабинет на весь экран — панели рядом, больше карточек в ряд. Выбор запоминается на этом компьютере, на остальных вид прежний.<br><br>Поставщики: видна вся история операций, даты в виде день.месяц.год. Финансы: вернулись расходы за июнь–июль 2026 (раньше сервер брал только 1000 последних расходов).<br><br>Исправлен «Отчёт по продажам»: возвраты больше не прибавляются к прибыли и к «продано»; при неполных данных 1С отчёт предупреждает.<br><br>Новый интерфейс: «Главная» со всеми делами на одном экране, разделы в панели слева (на телефоне — внизу), у каждого раздела свой цвет, поиск и команды по ⌘K.<br><br><span onclick="hardReload()" style="cursor:pointer;color:var(--accent);font-weight:700">🔄 Обновить приложение</span>
       <span> — если новое не появилось</span>
     </div>
   </aside>
@@ -4767,7 +4767,9 @@
   }
   // ---------- ДАШБОРД ----------
   // ---------- ЖУРНАЛ ИЗМЕНЕНИЙ (кто что менял; виден только владельцу) ----------
-  function _rentFieldRu(f){ return ({model:'машина',renter:'арендатор',phone:'телефон',start:'дата начала',end:'дата сдачи',return_time:'время сдачи',price:'цена/сутки',got:'получено',status:'статус',note:'заметка',date:'дата',cat:'категория',desc:'описание',sum:'сумма',comment:'комментарий'})[f]||f; }
+  function _rentFieldRu(f){ return ({model:'машина',renter:'арендатор',phone:'телефон',start:'дата начала',end:'дата сдачи',return_time:'время сдачи',price:'цена/сутки',got:'получено',status:'статус',note:'заметка',date:'дата',cat:'категория',desc:'описание',sum:'сумма',comment:'комментарий',kind:'тип'})[f]||f; }
+  function _handedKindRu(k){ return k==='salary'?'Зарплата':'Сдано руководителю'; }
+  function _rentValRu(f,v){ return f==='kind'?_handedKindRu(v):String(v||'—'); }
   function _rentIsReduction(f,ov,nv){ if(f==='price'||f==='got'||f==='sum') return rnum(nv)<rnum(ov); if(f==='end'){ var a=ruToIso(ov),b=ruToIso(nv); return !!(a&&b&&b<a); } return false; }
 
   // ---------- GPS · ПРОБЕГ (данные трекеров Wialon) ----------
@@ -4893,7 +4895,7 @@
     var rows=list.map(function(x){
       var chips=(x.changes||[]).map(function(c){
         var red=_rentIsReduction(c.f,c.old,c.new);
-        return '<div style="font-size:12px;margin:2px 0;'+(red?'color:var(--red);font-weight:600':'color:var(--muted)')+'">'+(red?'🔻 ':'')+esc(_rentFieldRu(c.f))+': <b>'+esc(String(c.old||'—'))+'</b> → <b>'+esc(String(c.new||'—'))+'</b></div>';
+        return '<div style="font-size:12px;margin:2px 0;'+(red?'color:var(--red);font-weight:600':'color:var(--muted)')+'">'+(red?'🔻 ':'')+esc(_rentFieldRu(c.f))+': <b>'+esc(_rentValRu(c.f,c.old))+'</b> → <b>'+esc(_rentValRu(c.f,c.new))+'</b></div>';
       }).join('');
       return '<div style="padding:10px 0;border-bottom:1px solid var(--line)'+(isRed(x)?';background:rgba(255,107,107,.06)':'')+'">'+
         '<div style="font-size:13px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">'+
@@ -5188,16 +5190,22 @@
   // ---------- СДАНО ----------
   function renderRentHanded(){
     var b=document.getElementById('rent-handed'); if(!b) return;
-    var all=rentD().handed||[]; var tot=0;
+    var all=rentD().handed||[]; var totH=0, totS=0, nS=0;
     var rows=all.map(function(h){
-      tot+=rnum(h.sum);
+      var sal=(h.kind==='salary');
+      if(sal){ totS+=rnum(h.sum); nS++; } else totH+=rnum(h.sum);
+      var chip=sal?'<span style="display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;background:#fff4e0;color:#9a5b00">💼 Зарплата</span>'
+                  :'<span style="display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;background:#e8f1ff;color:#2457c5">📤 Руководителю</span>';
       return '<tr><td '+RT_TD+' style="white-space:nowrap">'+esc(h.date||'')+'</td>'+
-        '<td '+RT_TD+' style="text-align:right">'+esc(h.sum||'')+'</td><td '+RT_TD+'>'+esc(h.comment||'')+'</td>'+rActs('handed',h.id)+'</tr>';
+        '<td '+RT_TD+' style="text-align:right">'+esc(h.sum||'')+'</td>'+
+        '<td '+RT_TD+' style="white-space:nowrap">'+chip+'</td><td '+RT_TD+'>'+esc(h.comment||'')+'</td>'+rActs('handed',h.id)+'</tr>';
     }).join('');
-    var foot='<tfoot><tr><td '+RT_TD+' style="text-align:right;color:var(--muted)">Итого:</td>'+
-      '<td '+RT_TD+' style="text-align:right"><b>'+fmt(tot)+'</b></td><td '+RT_TD+'></td><td '+RT_TD+'></td></tr></tfoot>';
-    b.innerHTML=rAddBtn('handed','Сдано')+'<div class="note" style="margin-bottom:12px">📤 Сдано руководителю — '+all.length+' записей (новые сверху). Суммы в '+MUNIT()+'.</div>'+
-      rtable(['Дата','Сумма','Комментарий',''], rows, foot);
+    var foot='<tfoot><tr><td '+RT_TD+' style="text-align:right;color:var(--muted)">Сдано руководителю:</td>'+
+      '<td '+RT_TD+' style="text-align:right"><b>'+fmt(totH)+'</b></td><td '+RT_TD+'></td><td '+RT_TD+'></td><td '+RT_TD+'></td></tr>'+
+      '<tr><td '+RT_TD+' style="text-align:right;color:var(--muted)">Зарплата:</td>'+
+      '<td '+RT_TD+' style="text-align:right"><b>'+fmt(totS)+'</b></td><td '+RT_TD+'></td><td '+RT_TD+'></td><td '+RT_TD+'></td></tr></tfoot>';
+    b.innerHTML=rAddBtn('handed','Сдано')+'<div class="note" style="margin-bottom:12px">📤 Сдано руководителю и 💼 зарплата — '+all.length+' записей (новые сверху), из них зарплата — '+nS+'. Тип выбирается в записи: по умолчанию «Сдано руководителю»; «Зарплата» идёт в карточку «Зарплата» на дашборде. Суммы в '+MUNIT()+'.</div>'+
+      rtable(['Дата','Сумма','Тип','Комментарий',''], rows, foot);
   }
 
   // ---------- АНАЛИЗ (по машинам + ABC + дни недели + диаграмма) ----------
@@ -5335,8 +5343,8 @@
         ['ID','Модель','Арендатор','Телефон','Начало','Конец','Цена/сутки','Получено','Статус','Кто сдал']), 'Аренды');
       A(wb, sheet((D.expenses||[]).map(function(e){ return {ID:e.id,'Дата':e.date,'Машина':e.model,'Категория':e.cat,'Описание':e.desc,'Сумма':rnum(e.sum),'Кто внёс':e.by}; }),
         ['ID','Дата','Машина','Категория','Описание','Сумма','Кто внёс']), 'Расходы');
-      A(wb, sheet((D.handed||[]).map(function(h){ return {ID:h.id,'Дата':h.date,'Сумма':rnum(h.sum),'Комментарий':h.comment}; }),
-        ['ID','Дата','Сумма','Комментарий']), 'Сдано');
+      A(wb, sheet((D.handed||[]).map(function(h){ return {ID:h.id,'Дата':h.date,'Сумма':rnum(h.sum),'Тип':_handedKindRu(h.kind),'Комментарий':h.comment}; }),
+        ['ID','Дата','Сумма','Тип','Комментарий']), 'Сдано');
       XLSX.writeFile(wb, 'Авто-Рент.xlsx');
     });
   }
@@ -5344,7 +5352,7 @@
     'Машины':{sec:'cars',cols:{'id':'id','модель':'model','госномер':'plate','цена/сутки':'price','цена':'price','залог':'deposit','стоимость':'cost','статус':'status'}},
     'Аренды':{sec:'rentals',cols:{'id':'id','модель':'model','арендатор':'renter','телефон':'phone','начало':'start','конец':'end','цена/сутки':'price','цена':'price','получено':'got','статус':'status'}},
     'Расходы':{sec:'expenses',cols:{'id':'id','дата':'date','машина':'model','категория':'cat','описание':'desc','сумма':'sum'}},
-    'Сдано':{sec:'handed',cols:{'id':'id','дата':'date','сумма':'sum','комментарий':'comment'}}
+    'Сдано':{sec:'handed',cols:{'id':'id','дата':'date','сумма':'sum','тип':'kind','комментарий':'comment'}}
   };
   function rentImportFile(input){
     var file=input.files&&input.files[0]; if(!file){ return; }
@@ -5528,7 +5536,8 @@
       html=
         '<label>Дата *</label><input type="date" id="rf-date" value="'+((rec&&rec.date)?ruToIso(rec.date):todayIso())+'">'+
         '<label>Сумма, '+MUNIT()+' *</label><input type="number" inputmode="numeric" id="rf-sum" value="'+((rec&&rec.sum_raw)||'')+'" placeholder="0">'+
-        '<label>Комментарий (кому / за что)</label><input id="rf-comment" value="'+esc(rec&&rec.comment||'')+'" placeholder="напр. Сдано руководителю">';
+        '<label>Тип</label><select id="rf-kind"><option value=""'+((rec&&rec.kind==='salary')?'':' selected')+'>📤 Сдано руководителю</option><option value="salary"'+((rec&&rec.kind==='salary')?' selected':'')+'>💼 Зарплата</option></select>'+
+        '<label>Комментарий (кому / за что)</label><input id="rf-comment" value="'+esc(rec&&rec.comment||'')+'" placeholder="напр. Мбанк, наличка, ЗП за декабрь">';
     } else if(type==='car'){
       html=
         '<label>Модель *</label><input id="rf-model" value="'+esc(rec&&rec.model||'')+'" placeholder="напр. Kia Seltos">'+
@@ -5584,7 +5593,7 @@
       if(!p.date){ msg.textContent='Укажите дату.'; return; }
       if(!p.sum){ msg.textContent='Укажите сумму.'; return; }
     } else if(type==='handed'){
-      p.date=isoToRu(_v('rf-date')); p.sum=_v('rf-sum'); p.comment=_v('rf-comment');
+      p.date=isoToRu(_v('rf-date')); p.sum=_v('rf-sum'); p.comment=_v('rf-comment'); p.kind=_v('rf-kind');
       if(!p.date){ msg.textContent='Укажите дату.'; return; }
       if(!p.sum){ msg.textContent='Укажите сумму.'; return; }
     } else if(type==='car'){
