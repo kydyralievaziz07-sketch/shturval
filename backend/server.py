@@ -792,6 +792,19 @@ def _handed_kind(v):
     s = str(v or "").strip().lower()
     return "salary" if (s == "salary" or s.startswith("зарп") or s in ("зп", "з/п")) else ""
 
+def _rent_day_list(r):
+    """Сутки аренды по датам: сутки № i начинаются в день start+i, день сдачи не считается.
+    30.10–07.12 → 30 и 31 октября, весь ноябрь, 1–6 декабря. Без длительности (или при явной
+    опечатке в датах, больше двух лет) — один день начала. Нет даты начала → пусто."""
+    import datetime
+    sd = _rdate(r.get("start"))
+    if not sd:
+        return []
+    total = int(r.get("_days") or 0)
+    if total <= 0 or total > 730:
+        return [sd]
+    return [sd + datetime.timedelta(days=i) for i in range(total)]
+
 def rent_build(period=None, company=None):
     """Грузит документ из базы, считает производные поля (дни/сумма/долг) и сводку
     за выбранный период (period='YYYY-MM' или None/'ИТОГО'). Списки — новые сверху."""
@@ -855,6 +868,7 @@ def rent_build(period=None, company=None):
         x["_dep"] = dep
         x["_dep_back"] = bool(x.get("dep_back"))
         x["_dep_hold"] = 0 if (x["_dep_back"] or not done) else dep   # сколько ещё на руках
+        x["_dlist"] = _rent_day_list(x)
         rentals.append(x)
     ts = lambda r: r.get("ts", 0)
     rentals.sort(key=ts, reverse=True)
@@ -865,13 +879,15 @@ def rent_build(period=None, company=None):
     # помесячно (по всем данным) — для разбивки и списка периодов
     months = {}
     for r in rentals:
-        sd = _rdate(r.get("start"))
-        if not sd:
-            continue
-        k = "%04d-%02d" % (sd.year, sd.month)
-        m = months.setdefault(k, {"count": 0, "revenue": 0, "expenses": 0})
-        m["count"] += 1
-        m["revenue"] += r["_got"]
+        # деньги аренды делятся по месяцам пропорционально суткам (как и в сводке за период)
+        by_month = {}
+        for day in r["_dlist"]:
+            k = "%04d-%02d" % (day.year, day.month)
+            by_month[k] = by_month.get(k, 0) + 1
+        for k, n in by_month.items():
+            m = months.setdefault(k, {"count": 0, "revenue": 0, "expenses": 0})
+            m["count"] += 1
+            m["revenue"] += r["_got"] * n / len(r["_dlist"])
     for e in exps:
         ed = _rdate(e.get("date"))
         if not ed:
@@ -913,25 +929,34 @@ def rent_build(period=None, company=None):
             lo, hi = rng
             return bool((not lo or dt >= lo) and (not hi or dt <= hi))
         return ("%04d-%02d" % (dt.year, dt.month)) == sel
-    # ── аренда учитывается ЦЕЛИКОМ в день, когда её записали ────────────────
-    # Решение владельца: деньги ложатся на дату начала аренды полностью, даже
-    # если машину забрали 30-го числа на весь следующий месяц. Так цифра в отчёте
-    # всегда совпадает с суммой в карточке самой аренды и с кассой того дня.
+    # ── аренда делится ПО ДНЯМ ──────────────────────────────────────────────
+    # Решение владельца 23.12.2026 (вместо учёта целиком по дате начала с 01.10.2026):
+    # машина уехала 30.10 и вернулась 07.12 → 30–31 октября идут в октябрь, ноябрь в ноябрь,
+    # 1–6 декабря в декабрь. Периоду засчитывается доля денег = его сутки / все сутки аренды.
+    def _day_in(day):
+        if rng:
+            return bool((not rng[0] or day >= rng[0]) and (not rng[1] or day <= rng[1]))
+        return ("%04d-%02d" % (day.year, day.month)) == sel
     frent = []
     for r in rentals:
-        if not inper(r.get("start")):
-            continue
         x = dict(r)
-        x["_k"] = 1.0                        # доля не дробится
-        x["_days_in"] = int(r.get("_days") or 0)
+        if not sel:
+            x["_k"], x["_days_in"] = 1.0, int(r.get("_days") or 0)
+        else:
+            inside = [day for day in r["_dlist"] if _day_in(day)]
+            if not inside:
+                continue
+            x["_k"] = len(inside) / len(r["_dlist"])
+            x["_days_in"] = len(inside) if int(r.get("_days") or 0) > 0 else 0
         frent.append(x)
+    fstart = [r for r in frent if inper(r.get("start"))]   # начались внутри периода
     fexp = [e for e in exps if inper(e.get("date"))]
     fhanded_all = [h for h in handed if inper(h.get("date"))]
     fhanded = [h for h in fhanded_all if _handed_kind(h.get("kind")) != "salary"]
     fsalary = [s for s in salary if inper(s.get("date"))] + \
               [h for h in fhanded_all if _handed_kind(h.get("kind")) == "salary"]
     funder = [u for u in under if inper(u.get("date"))]
-    # суммы за выбранный период (аренда целиком по дате записи)
+    # суммы за выбранный период (доля аренды, прошедшая внутри него)
     revenue = sum(r["_got"] * r["_k"] for r in frent)
     accrued = sum(r["_sum"] * r["_k"] for r in frent)
     debts = sum(r["_debt"] * r["_k"] for r in frent)
@@ -942,7 +967,7 @@ def rent_build(period=None, company=None):
     profit = revenue - exp_sum
     balance = profit - handed_sum - salary_sum - under_sum
     cnt = len(frent)
-    dl = [r["_days_in"] for r in frent if r["_days_in"] > 0]
+    dl = [int(r["_days"]) for r in frent if int(r.get("_days") or 0) > 0]   # длина аренды целиком
     avg_days = round(sum(dl) / len(dl), 1) if dl else 0
     scnt = lambda w: sum(1 for c in cars if w in (c.get("status_live") or c.get("status") or "").lower())
     active = sum(1 for r in frent if "заверш" not in (r.get("status") or "").lower() and (r.get("status") or ""))
@@ -990,7 +1015,6 @@ def rent_build(period=None, company=None):
     # выручка по дням недели (по дате старта аренды, за период)
     # берём только аренды, стартовавшие внутри периода — иначе заехавшая из прошлого
     # месяца попала бы в статистику чужого дня
-    fstart = [r for r in frent if inper(r.get("start"))]
     wd = [{"d": RENT_WEEKDAYS_RU[i], "revenue": 0, "count": 0} for i in range(7)]
     for r in fstart:
         sd = _rdate(r.get("start"))
@@ -1001,13 +1025,14 @@ def rent_build(period=None, company=None):
     weekdays = [{"d": x["d"], "count": str(x["count"]), "revenue": _rmoney(x["revenue"]),
                  "pct": (round(x["revenue"] / wd_max * 100) if wd_max else 0)} for x in wd]
     best_wd = max(wd, key=lambda x: x["revenue"])["d"] if wd_max else "—"
-    # выручка по дням (для диаграммы по дням месяца), по дате старта
+    # выручка по дням (диаграмма): каждый день получает свою долю — в сумме выручка периода
     dd_map = {}
-    for r in fstart:
-        sd = _rdate(r.get("start"))
-        if sd:
-            kk = "%04d-%02d-%02d" % (sd.year, sd.month, sd.day)
-            dd_map[kk] = dd_map.get(kk, 0) + r["_got"]
+    for r in frent:
+        for day in r["_dlist"]:
+            if sel and not _day_in(day):
+                continue
+            kk = "%04d-%02d-%02d" % (day.year, day.month, day.day)
+            dd_map[kk] = dd_map.get(kk, 0) + r["_got"] / len(r["_dlist"])
     dd_max = max(dd_map.values()) if dd_map else 0
     daily = []
     for kk in sorted(dd_map.keys()):
@@ -1027,8 +1052,8 @@ def rent_build(period=None, company=None):
             c = {"name": nm, "phone": ph, "count": 0, "rev": 0, "debt": 0, "last": "", "_ord": None, "cars": set()}
             cl_map[key] = c
         c["count"] += 1
-        c["rev"] += r["_got"]
-        c["debt"] += r["_debt"]
+        c["rev"] += r["_got"] * r["_k"]
+        c["debt"] += r["_debt"] * r["_k"]
         if r.get("model"):
             c["cars"].add(r.get("model"))
         sd = _rdate(r.get("start"))
@@ -1040,8 +1065,9 @@ def rent_build(period=None, company=None):
                 "last": c["last"], "cars": ", ".join(sorted(c["cars"]))}
                for c in sorted(cl_map.values(), key=lambda x: x["rev"], reverse=True)]
     # ── ДЕПОЗИТЫ: кто сколько оставил, что ещё не вернули ────────────────────
+    # Залог не делится по дням: он один на аренду и числится за месяцем её начала.
     dep_map = {}
-    for r in frent:
+    for r in fstart:
         if not r.get("_dep"):
             continue
         nm = (r.get("renter") or "").strip()
@@ -1064,8 +1090,8 @@ def rent_build(period=None, company=None):
                  "back": _rmoney(c["back"]) if c["back"] else "", "_hold": c["hold"],
                  "last": c["last"], "cars": ", ".join(sorted(c["cars"]))}
                 for c in sorted(dep_map.values(), key=lambda x: (-x["hold"], -x["sum"]))]
-    dep_hold_sum = sum(r["_dep_hold"] for r in frent)
-    dep_total_sum = sum(r["_dep"] for r in frent)
+    dep_hold_sum = sum(r["_dep_hold"] for r in fstart)
+    dep_total_sum = sum(r["_dep"] for r in fstart)
 
     # план выручки: цель на месяц и % выполнения по каждому месяцу (по всем данным)
     plan_target = _rnum(d.get("plan_target")) or 400000
@@ -1088,7 +1114,7 @@ def rent_build(period=None, company=None):
         "dep_hold": _rmoney(dep_hold_sum), "dep_total": _rmoney(dep_total_sum), "dep_default": _rmoney(RENT_DEPOSIT),
         "cars_total": str(sum(1 for c in cars if "продан" not in (c.get("status") or "").lower())),
         "cars_free": str(scnt("свобод")), "cars_rented": str(scnt("аренд")), "cars_repair": str(scnt("ремонт")),
-        "rev_accrued": _rmoney(accrued), "avg_check": _rmoney(round(accrued / cnt) if cnt else 0),
+        "rev_accrued": _rmoney(accrued), "avg_check": _rmoney(round(sum(r["_sum"] for r in frent) / cnt) if cnt else 0),
         "avg_days": str(avg_days).replace(".", ","), "margin": (str(round(profit / revenue * 100)) + "%") if revenue else "—",
         "rentals_total": str(cnt), "rentals_active": str(active), "plan": "", "period": per_label,
         "period_key": (sel or "ИТОГО"),
@@ -6711,7 +6737,8 @@ def ai_local_rent(question, company):
     ca = d.get("caranalysis") or []
     cl = d.get("clients") or []
     months = d.get("months") or []
-    cur_m = months[0] if months else None
+    _cy, _cm = _cur_month().split("-")
+    cur_m = next((m for m in months if m["month"] == "%s %s" % (RENT_MONTHS_RU[int(_cm)], _cy)), months[0] if months else None)
     if has("выгодн", "больше всего", "лучш", "топ", "прибыльн", "зарабат") and ca:
         return "\n".join(["🏆 Самые прибыльные машины:"] +
             ["• %s — прибыль %s сом (выручка %s, маржа %s)" % (c["model"], c["profit"], c["revenue"], c["margin"]) for c in ca[:5]])
